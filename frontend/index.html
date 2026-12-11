@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AcharyaPro - Institutional Faculty &amp; Campus Suite</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; background: #f8fafc; }
+        .bg-auth { background: linear-gradient(135deg, #0f172a 0%, #7f1d1d 45%, #b91c1c 75%, #0f172a 100%); }
+    </style>
+</head>
+<body class="text-slate-900">
+<div id="app"></div>
+<div id="toast" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
+<div id="modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 p-4"></div>
+
+<script>
+const API = '';
+let Token = localStorage.getItem('edu_token') || '';
+let User = JSON.parse(localStorage.getItem('edu_user') || 'null');
+let Tab = User ? (User.role === 'teacher' ? 't_dash' : 'overview') : 'login';
+let MobileNavOpen = false;
+let Cache = {};
+let AcadState = {
+    ttTeacher: '',
+    subDate: new Date().toISOString().split('T')[0],
+    payMonth: new Date().toISOString().slice(0, 7)
+};
+
+function toggleMobileNav() {
+    MobileNavOpen = !MobileNavOpen;
+    const sb = document.getElementById('mobile-sidebar');
+    const bd = document.getElementById('mobile-backdrop');
+    if (sb && bd) {
+        sb.classList.toggle('-translate-x-full', !MobileNavOpen);
+        bd.classList.toggle('hidden', !MobileNavOpen);
+    }
+}
+
+function brandLogo(size=44) {
+    return `<svg viewBox="0 0 64 64" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0 drop-shadow">
+      <defs><linearGradient id="acGrad${size}" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop stop-color="#7F1D1D"/><stop offset="1" stop-color="#B91C1C"/></linearGradient></defs>
+      <rect width="64" height="64" rx="16" fill="url(#acGrad${size})"/>
+      <path d="M32 11L49 18V32C49 42.5 41.8 50.5 32 54C22.2 50.5 15 42.5 15 32V18L32 11Z" fill="#450A0A" fill-opacity="0.45" stroke="#FBBF24" stroke-width="2"/>
+      <path d="M32 19L42 43H36.8L34.6 37.5H29.4L27.2 43H22L32 19ZM33.2 33.2L32 29.5L30.8 33.2H33.2Z" fill="white"/>
+    </svg>`;
+}
+
+function avatarHtml(photo, name, size='w-10 h-10') {
+    if (photo && photo.startsWith('data:image/')) {
+        return `<img src="${photo}" alt="Photo" class="${size} rounded-full object-cover border-2 border-violet-200 shadow-sm shrink-0">`;
+    }
+    const ch = (name || 'T').charAt(0).toUpperCase();
+    return `<div class="${size} rounded-full bg-gradient-to-br from-violet-600 to-blue-600 text-white font-bold flex items-center justify-center shrink-0">${ch}</div>`;
+}
+
+function toast(msg, type='info') {
+    const el = document.createElement('div');
+    const bg = type==='success'?'bg-emerald-600':type==='error'?'bg-rose-600':'bg-slate-800';
+    el.className = `${bg} text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium`;
+    el.textContent = msg;
+    document.getElementById('toast').appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+}
+
+async function apiFetch(url, opts={}) {
+    const headers = {'Content-Type':'application/json', ...(Token ? {'Authorization':'Bearer '+Token} : {})};
+    const res = await fetch(API + url, {...opts, headers});
+    if (res.status === 401 && Token) { logout(); throw new Error('Session expired'); }
+    const data = await res.json();
+    if (!res.ok) { toast(data.message || 'Error', 'error'); throw new Error(data.message); }
+    return data;
+}
+
+function logout() {
+    Token = ''; User = null; MobileNavOpen = false;
+    localStorage.removeItem('edu_token'); localStorage.removeItem('edu_user');
+    Tab = 'login'; render();
+}
+
+function renderLogin() {
+    document.getElementById('app').innerHTML = `
+    <div class="min-h-screen bg-auth flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 sm:p-8 border-t-4 border-red-800">
+            <div class="flex flex-col items-center text-center mb-6">
+                ${brandLogo(56)}
+                <h1 class="text-2xl font-extrabold text-slate-900 mt-3 tracking-tight">AcharyaPro</h1>
+                <p class="text-xs font-semibold text-red-800 uppercase tracking-wider mt-0.5">Institutional Faculty &amp; Campus Suite</p>
+                <p class="text-[11px] text-slate-400 mt-1">MongoDB &amp; Mobile Ready</p>
+            </div>
+            <form onsubmit="doLogin(event)" class="space-y-4">
+                <div><label class="text-xs font-bold block mb-1">Email / Username</label><input id="l-em" required class="w-full px-3 py-2 border rounded-xl text-sm"></div>
+                <div><label class="text-xs font-bold block mb-1">Password</label><input id="l-pw" type="password" required class="w-full px-3 py-2 border rounded-xl text-sm"></div>
+                <button class="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-900 to-red-700 hover:from-red-800 hover:to-red-600 text-white font-bold text-sm shadow">Sign In to AcharyaPro</button>
+            </form>
+            <div class="mt-4 text-center text-xs"><button onclick="Tab='register'; render();" class="text-red-800 font-bold hover:underline">New Teacher? Self-Register Here</button></div>
+            <div class="mt-5 p-3 bg-slate-50 rounded-xl border text-xs space-y-1.5">
+                <div class="font-bold text-slate-500 uppercase">Quick Demo Fill:</div>
+                <button onclick="fill('admin','admin123')" class="w-full text-left px-2 py-1 bg-white border rounded hover:bg-red-50">Principal: <b>admin / admin123</b></button>
+                <button onclick="fill('viceprincipal@school.edu','sub123')" class="w-full text-left px-2 py-1 bg-white border rounded hover:bg-amber-50">Vice-Principal: <b>viceprincipal@school.edu</b></button>
+                <button onclick="fill('priya.sharma@school.edu','teacher123')" class="w-full text-left px-2 py-1 bg-white border rounded hover:bg-emerald-50">Teacher: <b>priya.sharma@school.edu</b></button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function fill(e, p) { document.getElementById('l-em').value=e; document.getElementById('l-pw').value=p; }
+
+async function doLogin(ev) {
+    ev.preventDefault();
+    try {
+        const res = await apiFetch('/api/auth/login', {method:'POST', body:JSON.stringify({email:document.getElementById('l-em').value, password:document.getElementById('l-pw').value})});
+        Token = res.token; User = res.user;
+        localStorage.setItem('edu_token', Token); localStorage.setItem('edu_user', JSON.stringify(User));
+        Tab = User.role === 'teacher' ? 't_dash' : 'overview';
+        toast('Welcome ' + User.name, 'success');
+        render();
+    } catch {}
+}
+
+function renderRegister() {
+    document.getElementById('app').innerHTML = `
+    <div class="min-h-screen bg-auth flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 sm:p-8 border-t-4 border-red-800">
+            <div class="flex items-center gap-3 mb-4">
+                ${brandLogo(40)}
+                <div>
+                    <h2 class="text-lg font-extrabold leading-tight">AcharyaPro</h2>
+                    <p class="text-xs text-slate-500">Teacher Self-Registration</p>
+                </div>
+            </div>
+            <form onsubmit="doReg(event)" class="space-y-3 text-sm">
+                <div class="grid grid-cols-2 gap-2"><input id="r-fn" required placeholder="First Name" class="px-3 py-2 border rounded-lg"><input id="r-ln" required placeholder="Last Name" class="px-3 py-2 border rounded-lg"></div>
+                <input id="r-em" type="email" required placeholder="Email" class="w-full px-3 py-2 border rounded-lg">
+                <input id="r-dp" required placeholder="Department (e.g., Science & Robotics)" class="w-full px-3 py-2 border rounded-lg">
+                <input id="r-ps" required placeholder="Position (e.g., PGT Physics)" class="w-full px-3 py-2 border rounded-lg">
+                <input id="r-pw" type="password" required minlength="6" placeholder="Password (min 6 chars)" class="w-full px-3 py-2 border rounded-lg">
+                <button class="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-700 text-white font-bold">Submit for Approval</button>
+                <button type="button" onclick="Tab='login'; render();" class="w-full text-xs text-slate-500">Back to Login</button>
+            </form>
+        </div>
+    </div>`;
+}
+
+async function doReg(ev) {
+    ev.preventDefault();
+    try {
+        const res = await apiFetch('/api/auth/self-register', {method:'POST', body:JSON.stringify({
+            first_name:document.getElementById('r-fn').value, last_name:document.getElementById('r-ln').value,
+            email:document.getElementById('r-em').value, department:document.getElementById('r-dp').value,
+            position:document.getElementById('r-ps').value, password:document.getElementById('r-pw').value
+        })});
+        toast('Submitted! ID: ' + res.request_id, 'success');
+        Tab = 'login'; render();
+    } catch {}
+}
+
+async function render() {
+    if (!User) return Tab === 'register' ? renderRegister() : renderLogin();
+    const nav = User.role === 'teacher'
+        ? [
+            {id:'t_dash', l:'My Dashboard', i:'dashboard'},
+            {id:'t_profile', l:'My Profile', i:'account_circle'},
+            {id:'notices', l:'Notice Board', i:'campaign'},
+            {id:'payroll', l:'Salary Slips', i:'receipt_long'},
+            {id:'vault', l:'Digital Vault', i:'folder_shared'},
+            {id:'timetable', l:'My Timetable', i:'schedule'},
+            {id:'substitutions', l:'Proxy Duties', i:'swap_horiz'},
+            {id:'lesson_plans', l:'Lesson Plans', i:'menu_book'},
+            {id:'exam_duties', l:'Exam Duties', i:'assignment_ind'}
+          ]
+        : [
+            {id:'overview', l:'Overview', i:'dashboard'},
+            {id:'teachers', l:'Teachers', i:'groups'},
+            {id:'notices', l:'Notice Board', i:'campaign'},
+            {id:'payroll', l:'Payroll & PDF', i:'receipt_long'},
+            {id:'vault', l:'Digital Vault', i:'folder_shared'},
+            {id:'timetable', l:'Timetable', i:'schedule'},
+            {id:'substitutions', l:'Auto Proxy', i:'swap_horiz'},
+            {id:'lesson_plans', l:'Lesson Plans', i:'menu_book'},
+            {id:'exam_duties', l:'Exam Roster', i:'assignment_ind'},
+            {id:'registrations', l:'Registrations', i:'how_to_reg'},
+            {id:'departments', l:'Departments', i:'domain'},
+            {id:'attendance', l:'Attendance', i:'fact_check'},
+            {id:'leaves', l:'Leaves', i:'event_busy'},
+            {id:'tasks', l:'Tasks', i:'assignment'},
+            {id:'ai', l:'AI Analytics', i:'auto_awesome'}
+          ];
+
+    document.getElementById('app').innerHTML = `
+    <div class="min-h-screen flex relative">
+        <div id="mobile-backdrop" onclick="toggleMobileNav()" class="fixed inset-0 bg-slate-900/50 z-30 md:hidden ${MobileNavOpen?'':'hidden'}"></div>
+        <aside id="mobile-sidebar" class="fixed md:sticky top-0 left-0 z-40 h-screen w-64 shrink-0 bg-slate-900 text-slate-200 flex flex-col p-4 transition-transform duration-200 ${MobileNavOpen?'translate-x-0':'-translate-x-full'} md:translate-x-0">
+            <div class="mb-6 flex items-center justify-between gap-2.5 pb-4 border-b border-slate-800">
+                <div class="flex items-center gap-2.5">
+                    ${brandLogo(36)}
+                    <div>
+                        <div class="font-extrabold text-base text-white leading-tight">AcharyaPro</div>
+                        <div class="text-[10px] font-semibold text-amber-400 uppercase tracking-wider">Campus Suite</div>
+                    </div>
+                </div>
+                <button onclick="toggleMobileNav()" class="md:hidden text-slate-400 hover:text-white"><span class="material-icons">close</span></button>
+            </div>
+            <nav class="flex-1 space-y-1 overflow-y-auto">
+                ${nav.map(n=>`<button onclick="Tab='${n.id}'; MobileNavOpen=false; render();" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm ${Tab===n.id?'bg-red-800 text-white font-bold shadow':'hover:bg-slate-800'}"><span class="material-icons text-base">${n.i}</span>${n.l}</button>`).join('')}
+            </nav>
+            <button onclick="logout()" class="mt-4 py-2 rounded-xl bg-rose-950 text-rose-300 text-xs font-bold">Sign Out</button>
+        </aside>
+        <main class="flex-1 min-w-0 p-4 sm:p-6 overflow-auto">
+            <div class="flex flex-wrap justify-between items-center gap-3 mb-6">
+                <div class="flex items-center gap-2.5">
+                    <button onclick="toggleMobileNav()" class="md:hidden p-2 rounded-xl bg-white border text-slate-700"><span class="material-icons text-base">menu</span></button>
+                    <h2 class="text-lg sm:text-xl font-extrabold capitalize">${Tab.replace('_',' ')}</h2>
+                </div>
+                <div class="text-xs font-semibold bg-white px-3 py-1.5 rounded-full border">${User.name} (${User.role})</div>
+            </div>
+            <div id="content" class="text-sm text-slate-500">Loading from MongoDB...</div>
+        </main>
+    </div>`;
+
+    const c = document.getElementById('content');
+    try {
+        if (Tab === 'overview') {
+            const d = await apiFetch('/api/admin/overview');
+            c.innerHTML = `<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold">${d.total_teachers}</div><div class="text-xs">Total Teachers</div></div>
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-emerald-600">${d.today_present}</div><div class="text-xs">Present Today</div></div>
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-amber-600">${d.pending_leaves}</div><div class="text-xs">Pending Leaves</div></div>
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-violet-600">${d.completed_tasks}/${d.total_tasks}</div><div class="text-xs">Tasks Done</div></div>
+            </div>
+            <div class="bg-white p-5 rounded-2xl border"><h3 class="font-bold mb-3">AI Alerts</h3>${d.alerts.map(a=>`<div class="p-3 mb-2 rounded-xl bg-slate-50 border"><b>${a.title}:</b> ${a.message}</div>`).join('')}</div>`;
+        } else if (Tab === 'teachers') {
+            const list = await apiFetch('/api/admin/teachers');
+            c.innerHTML = `<div class="mb-4 flex flex-wrap gap-2"><button onclick="openAddTeacher()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Add Teacher</button><a href="/api/admin/teachers/export-excel" onclick="event.preventDefault(); dlExcel();" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Export Excel (.xlsx)</a></div>
+            <div class="bg-white rounded-2xl border overflow-x-auto"><table class="w-full text-left text-xs"><thead class="bg-slate-50 border-b"><tr><th class="p-3">Teacher</th><th class="p-3">Department</th><th class="p-3">Blood</th><th class="p-3">Salary</th><th class="p-3">Action</th></tr></thead>
+            <tbody>${list.map(t=>`<tr class="border-b"><td class="p-3"><div class="flex items-center gap-3">${avatarHtml(t.photo, t.first_name)}<div><div class="font-bold text-slate-900">${t.first_name} ${t.last_name}</div><div class="font-mono text-[11px] text-slate-400">${t.teacher_id} • ${t.email}</div></div></div></td><td class="p-3">${t.department}<div class="text-slate-400">${t.position}</div></td><td class="p-3">${t.blood_group||'-'}</td><td class="p-3">Rs. ${t.salary}</td><td class="p-3 whitespace-nowrap"><label class="text-blue-600 font-bold mr-3 cursor-pointer hover:underline">Photo<input type="file" accept="image/*" class="hidden" onchange="uploadAdminTeacherPhoto('${t.teacher_id}', event)"></label><button onclick="delTeacher('${t.teacher_id}')" class="text-rose-600 font-bold">Delete</button></td></tr>`).join('')}</tbody></table></div>`;
+        } else if (Tab === 'notices') {
+            const list = await apiFetch('/api/notices');
+            const isStaff = User.role !== 'teacher';
+            c.innerHTML = `
+            <div class="mb-4 flex flex-wrap gap-2 justify-between items-center">
+                <span class="text-xs text-slate-600">Official School Circulars &amp; Announcements</span>
+                ${isStaff ? `<button onclick="openAddNotice()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Publish Notice</button>` : ''}
+            </div>
+            <div class="space-y-3">
+                ${list.length ? list.map(n=>`
+                <div class="bg-white p-5 rounded-2xl border ${n.pinned?'border-violet-300 shadow-sm':'border-slate-200'}">
+                    <div class="flex justify-between items-start gap-2 mb-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            ${n.pinned?'<span class="px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold">PINNED</span>':''}
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${n.category==='Urgent'?'bg-rose-100 text-rose-700':n.category==='Academic'?'bg-blue-100 text-blue-700':'bg-slate-100 text-slate-700'}">${n.category}</span>
+                            <span class="text-[11px] font-semibold text-slate-500">To: ${n.target_department}</span>
+                        </div>
+                        ${isStaff ? `<button onclick="delNotice('${n._id}')" class="text-xs text-rose-600 font-bold">Delete</button>` : ''}
+                    </div>
+                    <h4 class="font-bold text-base text-slate-900 mt-1">${n.title}</h4>
+                    <p class="text-xs text-slate-600 mt-1 leading-relaxed">${n.content}</p>
+                    <div class="text-[11px] text-slate-400 mt-3">Posted by <b>${n.posted_by}</b> • ${(n.created_at||'').slice(0,10)}</div>
+                </div>`).join('') : '<div class="bg-white p-6 rounded-2xl border text-center text-xs text-slate-400">No circulars published yet.</div>'}
+            </div>`;
+        } else if (Tab === 'payroll') {
+            const data = await apiFetch('/api/payroll?month=' + AcadState.payMonth);
+            const isStaff = User.role !== 'teacher';
+            c.innerHTML = `
+            <div class="bg-white p-4 rounded-2xl border mb-4 flex flex-wrap gap-3 justify-between items-center">
+                <div><div class="font-bold text-sm">Monthly Payroll &amp; PDF Salary Slips</div><div class="text-xs text-slate-500">Auto-calculated from Base Salary, Overtime, Bonus &amp; Late Deductions</div></div>
+                <input type="month" value="${AcadState.payMonth}" onchange="AcadState.payMonth=this.value; render();" class="px-3 py-1.5 text-xs border rounded-xl font-mono">
+            </div>
+            <div class="bg-white rounded-2xl border overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-50 border-b"><tr><th class="p-3">Teacher</th><th class="p-3">Gross</th><th class="p-3">OT / Bonus</th><th class="p-3">Deductions</th><th class="p-3">Net Payable</th><th class="p-3 text-right">PDF Payslip</th></tr></thead>
+                    <tbody>
+                        ${data.rows.map(r=>`<tr class="border-b">
+                            <td class="p-3 font-bold">${r.name}<div class="text-[11px] font-normal text-slate-400">${r.department} • Present: ${r.present_days}d</div></td>
+                            <td class="p-3 font-mono">Rs. ${r.gross_salary.toLocaleString('en-IN')}</td>
+                            <td class="p-3 font-mono text-emerald-700">+Rs. ${(r.overtime_pay+r.bonus).toLocaleString('en-IN')}</td>
+                            <td class="p-3 font-mono text-rose-600">-Rs. ${r.total_deductions.toLocaleString('en-IN')}</td>
+                            <td class="p-3 font-mono font-extrabold text-slate-900">Rs. ${r.net_salary.toLocaleString('en-IN')}</td>
+                            <td class="p-3 text-right whitespace-nowrap">
+                                ${isStaff ? `<button onclick="openAdjustPayroll('${r.teacher_id}','${r.name}',${r.bonus},${r.extra_deduction})" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold mr-1">Adjust</button>` : ''}
+                                <button onclick="dlPayslipPDF('${r.teacher_id}','${data.month}')" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1"><span class="material-icons text-sm">picture_as_pdf</span> PDF</button>
+                            </td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+        } else if (Tab === 'vault') {
+            const data = await apiFetch('/api/vault');
+            Cache.vaultTeachers = data.teachers;
+            const isStaff = User.role !== 'teacher';
+            c.innerHTML = `
+            <div class="mb-4 flex flex-wrap gap-2 justify-between items-center">
+                <span class="text-xs text-slate-600">Secure Teacher Digital Vault — Degrees, Experience &amp; Joining Letters</span>
+                <button onclick="openUploadVault()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Upload Document</button>
+            </div>
+            <div class="grid md:grid-cols-2 gap-4">
+                ${data.documents.length ? data.documents.map(d=>`
+                <div class="bg-white p-4 rounded-2xl border flex flex-col justify-between gap-3">
+                    <div>
+                        <div class="flex justify-between items-start gap-2 mb-1">
+                            <span class="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[10px] font-bold">${d.doc_type}</span>
+                            ${d.verified ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">Verified</span>' : '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-bold">Pending Verification</span>'}
+                        </div>
+                        <h4 class="font-bold text-sm text-slate-900">${d.title}</h4>
+                        <div class="text-xs text-slate-500 mt-0.5">${d.teacher_name} • <span class="font-mono">${d.file_name}</span></div>
+                    </div>
+                    <div class="flex justify-between items-center pt-2 border-t text-xs">
+                        <button onclick="dlVaultDoc('${d._id}','${d.file_name}')" class="text-violet-700 font-bold inline-flex items-center gap-1 hover:underline"><span class="material-icons text-sm">download</span> Download</button>
+                        <div class="flex gap-3">
+                            ${isStaff && !d.verified ? `<button onclick="verifyVaultDoc('${d._id}')" class="text-emerald-600 font-bold">Verify</button>` : ''}
+                            <button onclick="delVaultDoc('${d._id}')" class="text-rose-600 font-bold">Delete</button>
+                        </div>
+                    </div>
+                </div>`).join('') : '<div class="col-span-2 bg-white p-6 rounded-2xl border text-center text-xs text-slate-400">No documents uploaded yet.</div>'}
+            </div>`;
+        } else if (Tab === 't_profile') {
+            const t = await apiFetch('/api/teacher/profile');
+            c.innerHTML = `
+            <div class="bg-white p-5 sm:p-6 rounded-2xl border max-w-2xl">
+                <div class="flex flex-col sm:flex-row items-center gap-5 pb-5 mb-5 border-b">
+                    ${avatarHtml(t.photo, t.first_name, 'w-24 h-24 text-3xl')}
+                    <div class="text-center sm:text-left">
+                        <h3 class="text-xl font-extrabold text-slate-900">${t.first_name} ${t.last_name}</h3>
+                        <p class="text-xs text-slate-500">${t.position} • ${t.department}</p>
+                        <p class="text-xs font-mono text-slate-400 mt-0.5">${t.teacher_id} • ${t.email}</p>
+                        <label class="inline-flex items-center gap-1.5 mt-3 px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer">
+                            <span class="material-icons text-sm">photo_camera</span> Upload / Change Photo
+                            <input type="file" accept="image/*" class="hidden" onchange="uploadMyPhoto(event)">
+                        </label>
+                    </div>
+                </div>
+                <form onsubmit="saveMyProfile(event)" class="space-y-3 text-sm">
+                    <div class="grid sm:grid-cols-2 gap-3">
+                        <div><label class="text-xs font-bold block mb-1">Phone</label><input id="mp-ph" value="${t.phone||''}" class="w-full px-3 py-2 border rounded-xl"></div>
+                        <div><label class="text-xs font-bold block mb-1">Blood Group</label><input id="mp-bg" value="${t.blood_group||''}" class="w-full px-3 py-2 border rounded-xl"></div>
+                    </div>
+                    <div><label class="text-xs font-bold block mb-1">Emergency Contact</label><input id="mp-ec" value="${t.emergency_contact||''}" class="w-full px-3 py-2 border rounded-xl"></div>
+                    <div><label class="text-xs font-bold block mb-1">Address</label><textarea id="mp-ad" rows="2" class="w-full px-3 py-2 border rounded-xl">${t.address||''}</textarea></div>
+                    <button class="px-5 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">Save Profile</button>
+                </form>
+            </div>`;
+        } else if (Tab === 'registrations') {
+            const list = await apiFetch('/api/admin/registrations');
+            c.innerHTML = list.map(r=>`<div class="bg-white p-4 rounded-2xl border mb-3 flex flex-wrap gap-2 justify-between items-center"><div><b>${r.first_name} ${r.last_name}</b> (${r.request_id}) — ${r.department} [${r.status}]</div>${r.status==='pending'?`<div class="flex gap-2"><button onclick="actReg('${r.request_id}','approve')" class="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs">Approve</button><button onclick="actReg('${r.request_id}','reject')" class="px-3 py-1 bg-rose-600 text-white rounded-lg text-xs">Reject</button></div>`:''}</div>`).join('');
+        } else if (Tab === 'departments') {
+            const list = await apiFetch('/api/admin/departments');
+            c.innerHTML = `<div class="grid md:grid-cols-3 gap-4">${list.map(d=>`<div class="bg-white p-4 rounded-2xl border"><h4 class="font-bold">${d.name}</h4><p class="text-xs text-slate-500">${d.description}</p><div class="text-xs mt-2">HOD: <b>${d.head}</b></div></div>`).join('')}</div>`;
+        } else if (Tab === 'attendance') {
+            const list = await apiFetch('/api/admin/attendance');
+            c.innerHTML = `<div class="bg-white rounded-2xl border overflow-x-auto"><table class="w-full text-left text-xs"><thead class="bg-slate-50 border-b"><tr><th class="p-3">Teacher</th><th class="p-3">In</th><th class="p-3">Out</th><th class="p-3">Overtime</th><th class="p-3">Status</th></tr></thead><tbody>${list.map(a=>`<tr class="border-b"><td class="p-3 font-bold">${a.name}</td><td class="p-3 font-mono">${a.check_in}</td><td class="p-3 font-mono">${a.check_out}</td><td class="p-3">+${a.overtime_hours}h</td><td class="p-3 font-bold uppercase">${a.status}</td></tr>`).join('')}</tbody></table></div>`;
+        } else if (Tab === 'leaves') {
+            const list = await apiFetch('/api/admin/leaves');
+            c.innerHTML = list.map(l=>`<div class="bg-white p-4 rounded-2xl border mb-3 flex flex-wrap gap-2 justify-between items-center"><div><b>${l.teacher_name}</b> — ${l.leave_type} (${l.start_date} to ${l.end_date}) [${l.status}]<div class="text-xs text-slate-500">${l.reason}</div></div>${l.status==='pending'?`<div class="flex gap-2"><button onclick="actLeave('${l._id}','approved')" class="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs">Approve</button><button onclick="actLeave('${l._id}','rejected')" class="px-3 py-1 bg-rose-600 text-white rounded-lg text-xs">Reject</button></div>`:''}</div>`).join('');
+        } else if (Tab === 'tasks') {
+            const list = await apiFetch('/api/admin/tasks');
+            c.innerHTML = list.map(t=>`<div class="bg-white p-4 rounded-2xl border mb-3"><b>${t.title}</b> — ${t.assigned_to_name} (Due: ${t.deadline}) [${t.status}]<div class="text-xs text-slate-500">${t.description}</div></div>`).join('');
+        } else if (Tab === 'ai') {
+            const d = await apiFetch('/api/ai/analytics');
+            c.innerHTML = `<div class="bg-white p-5 rounded-2xl border mb-4"><h3 class="font-bold mb-3">AI Performance &amp; Attendance Predictions</h3>${d.predictions.map(p=>`<div class="p-2 border-b text-xs flex flex-wrap justify-between gap-1"><b>${p.name}</b><span>Trend: ${p.perf.trend} (Next: ${p.perf.predicted}/5) | Att: ${p.att.reliability}</span></div>`).join('')}</div>
+            <div class="bg-white p-5 rounded-2xl border"><h3 class="font-bold mb-3">AI Prioritized Tasks</h3>${d.prioritized_tasks.map(t=>`<div class="p-2 border-b text-xs flex justify-between gap-2"><b>${t.title} (${t.assigned_to_name})</b><span class="font-bold text-violet-700">${t.ai_label} (Score ${t.ai_score})</span></div>`).join('')}</div>`;
+        } else if (Tab === 'timetable') {
+            const q = AcadState.ttTeacher ? '?teacher_id=' + encodeURIComponent(AcadState.ttTeacher) : '';
+            const data = await apiFetch('/api/academic/timetable' + q);
+            Cache.ttTeachers = data.teachers;
+            const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+            const periods = [1,2,3,4,5,6,7,8];
+            const isStaff = User.role !== 'teacher';
+            const selectedId = isStaff ? (AcadState.ttTeacher || (data.teachers[0]?.teacher_id || '')) : User.teacher_id;
+            if (isStaff && !AcadState.ttTeacher && selectedId) AcadState.ttTeacher = selectedId;
+            const filteredSlots = data.slots.filter(s => s.teacher_id === selectedId);
+            const slotMap = {};
+            filteredSlots.forEach(s => { slotMap[s.day + '-' + s.period] = s; });
+
+            c.innerHTML = `
+            <div class="bg-white p-4 rounded-2xl border mb-4 flex flex-wrap gap-3 justify-between items-center">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-bold text-slate-600">Weekly Period Grid (Mon-Sat, P1-P8)</span>
+                    ${isStaff ? `<select onchange="AcadState.ttTeacher=this.value; render();" class="px-3 py-1.5 text-xs border rounded-xl bg-slate-50 font-semibold">
+                        ${data.teachers.map(t=>`<option value="${t.teacher_id}" ${t.teacher_id===selectedId?'selected':''}>${t.name} (${t.department})</option>`).join('')}
+                    </select>` : ''}
+                </div>
+                ${isStaff ? `<button onclick="openAddSlot('${selectedId}')" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Schedule Period</button>` : ''}
+            </div>
+            <div class="bg-white rounded-2xl border overflow-x-auto">
+                <table class="w-full text-left text-xs border-collapse">
+                    <thead class="bg-slate-50 border-b">
+                        <tr><th class="p-3 font-bold">Day</th>${periods.map(p=>`<th class="p-3 text-center font-bold">P${p}</th>`).join('')}</tr>
+                    </thead>
+                    <tbody>
+                        ${days.map(day=>`<tr class="border-b">
+                            <td class="p-3 font-bold text-slate-700 bg-slate-50/50">${day}</td>
+                            ${periods.map(p=>{
+                                const s = slotMap[day+'-'+p];
+                                if (!s) return `<td class="p-2 text-center"><span class="inline-block px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold text-[10px]">FREE</span></td>`;
+                                return `<td class="p-2 text-center"><div class="p-2 rounded-xl bg-violet-50 border border-violet-200 text-violet-900">
+                                    <div class="font-bold">${s.class_name}</div>
+                                    <div class="text-[10px] text-violet-700">${s.subject}</div>
+                                    <div class="text-[10px] text-slate-500">${s.room}</div>
+                                    ${isStaff ? `<button onclick="delSlot('${s._id}')" class="text-[10px] text-rose-600 hover:underline mt-1">Remove</button>` : ''}
+                                </div></td>`;
+                            }).join('')}
+                        </tr>`).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+        } else if (Tab === 'substitutions') {
+            const data = await apiFetch('/api/academic/substitutions?date=' + AcadState.subDate);
+            const isStaff = User.role !== 'teacher';
+            c.innerHTML = `
+            <div class="bg-white p-4 rounded-2xl border mb-4 flex flex-wrap gap-3 justify-between items-center">
+                <div><div class="font-bold text-sm">Auto Substitution &amp; Proxy Arrangement</div><div class="text-xs text-slate-500">Date: <b>${data.date} (${data.day})</b> - Detects absent/on-leave teachers &amp; suggests free faculty</div></div>
+                <input type="date" value="${AcadState.subDate}" onchange="AcadState.subDate=this.value; render();" class="px-3 py-1.5 text-xs border rounded-xl">
+            </div>
+            ${isStaff ? `
+            <div class="bg-white p-5 rounded-2xl border mb-5">
+                <h3 class="font-bold text-sm mb-3 text-amber-700 flex items-center gap-1"><span class="material-icons text-base">auto_fix_high</span> Auto-Detected Proxy Suggestions (${data.suggestions.length})</h3>
+                ${data.suggestions.length ? data.suggestions.map((sg, idx)=>`
+                    <div class="p-3 mb-2 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-wrap gap-3 justify-between items-center">
+                        <div class="text-xs"><b>${sg.absent_teacher_name}</b> is Absent/On Leave • <b>Period ${sg.period}</b> (${sg.class_name} - ${sg.subject}, ${sg.room})</div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <select id="proxy-sel-${idx}" class="px-2.5 py-1.5 text-xs border rounded-lg bg-white">
+                                ${sg.free_teachers.length ? sg.free_teachers.map(ft=>`<option value="${ft.teacher_id}">${ft.name} (FREE)</option>`).join('') : '<option value="">No free teacher</option>'}
+                            </select>
+                            <button onclick="assignSuggestedProxy(${idx}, '${data.date}', '${data.day}', ${sg.period}, '${sg.absent_teacher_id}', '${sg.class_name}', '${sg.subject}', '${sg.room}')" class="px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-bold">Assign Proxy</button>
+                        </div>
+                    </div>
+                `).join('') : '<div class="text-xs text-emerald-700 bg-emerald-50 p-3 rounded-xl">All scheduled classes for today are covered!</div>'}
+            </div>` : ''}
+            <div class="bg-white p-5 rounded-2xl border">
+                <h3 class="font-bold text-sm mb-3">Confirmed Proxy / Substitution Duties</h3>
+                ${data.assigned.length ? data.assigned.map(a=>`
+                    <div class="p-3 mb-2 rounded-xl bg-slate-50 border flex flex-wrap gap-2 justify-between items-center text-xs">
+                        <div><b>${a.date} (${a.day}) - Period ${a.period}</b> • Class <b>${a.class_name}</b> (${a.subject})<div class="text-slate-500">Substitute: <b class="text-violet-700">${a.substitute_teacher_name}</b> (for ${a.absent_teacher_name})</div></div>
+                        ${isStaff ? `<button onclick="delSub('${a._id}')" class="text-rose-600 font-bold">Remove</button>` : '<span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-bold">Assigned</span>'}
+                    </div>
+                `).join('') : '<div class="text-xs text-slate-400">No proxy duties assigned yet.</div>'}
+            </div>`;
+        } else if (Tab === 'lesson_plans') {
+            const list = await apiFetch('/api/academic/lesson-plans');
+            const isStaff = User.role !== 'teacher';
+            c.innerHTML = `
+            <div class="mb-4 flex flex-wrap gap-2 justify-between items-center">
+                <span class="text-xs text-slate-600">Track weekly syllabus completion (%) and Principal/HOD approvals.</span>
+                <button onclick="openAddLessonPlan()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Submit Lesson Plan</button>
+            </div>
+            <div class="space-y-3">
+                ${list.map(lp=>`
+                <div class="bg-white p-4 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div class="flex-1">
+                        <div class="flex flex-wrap items-center gap-2 mb-1">
+                            <span class="font-bold text-sm text-slate-900">${lp.subject} - ${lp.topic}</span>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${lp.status==='approved'?'bg-emerald-100 text-emerald-700':lp.status==='revision'?'bg-rose-100 text-rose-700':'bg-amber-100 text-amber-700'}">${lp.status}</span>
+                        </div>
+                        <div class="text-xs text-slate-500">${lp.teacher_name} • Class <b>${lp.class_name}</b> • ${lp.week}</div>
+                        <p class="text-xs text-slate-600 mt-1">${lp.notes||''}</p>
+                        <div class="mt-2 max-w-md">
+                            <div class="flex justify-between text-[11px] font-bold mb-1"><span>Syllabus Progress</span><span>${lp.progress}%</span></div>
+                            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden"><div style="width:${lp.progress}%" class="h-full bg-gradient-to-r from-violet-600 to-blue-600"></div></div>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap gap-2 items-center">
+                        <button onclick="bumpProgress('${lp._id}', ${Math.min(100, (lp.progress||0)+10)})" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold">+10% Progress</button>
+                        ${isStaff ? `
+                            <button onclick="reviewLP('${lp._id}','approved')" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">Approve</button>
+                            <button onclick="reviewLP('${lp._id}','revision')" class="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">Revision</button>
+                        ` : ''}
+                    </div>
+                </div>`).join('')}
+            </div>`;
+        } else if (Tab === 'exam_duties') {
+            const data = await apiFetch('/api/academic/exam-duties');
+            Cache.edTeachers = data.teachers;
+            const isStaff = User.role !== 'teacher';
+            c.innerHTML = `
+            <div class="mb-4 flex flex-wrap gap-2 justify-between items-center">
+                <span class="text-xs text-slate-600">Room-wise invigilation roster &amp; answer-sheet checking deadlines.</span>
+                ${isStaff ? `<button onclick="openAddExamDuty()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Assign Exam Duty</button>` : ''}
+            </div>
+            <div class="bg-white rounded-2xl border overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-50 border-b"><tr><th class="p-3">Exam &amp; Room</th><th class="p-3">Date &amp; Shift</th><th class="p-3">Teacher</th><th class="p-3">Paper Check Due</th><th class="p-3">Status</th><th class="p-3 text-right">Action</th></tr></thead>
+                    <tbody>
+                        ${data.duties.map(ed=>`<tr class="border-b">
+                            <td class="p-3 font-bold">${ed.exam_name}<div class="text-violet-700 font-semibold">${ed.room}</div></td>
+                            <td class="p-3 font-mono">${ed.date}<div class="text-slate-400 font-sans">${ed.shift}</div></td>
+                            <td class="p-3 font-semibold">${ed.teacher_name}</td>
+                            <td class="p-3 font-mono">${ed.paper_check_deadline || '-'}</td>
+                            <td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${ed.status==='completed'?'bg-emerald-100 text-emerald-700':'bg-blue-100 text-blue-700'}">${ed.status}</span></td>
+                            <td class="p-3 text-right whitespace-nowrap">
+                                ${ed.status!=='completed'?`<button onclick="markExamDone('${ed._id}')" class="text-emerald-600 font-bold mr-2">Mark Done</button>`:''}
+                                ${isStaff?`<button onclick="delExamDuty('${ed._id}')" class="text-rose-600 font-bold">Delete</button>`:''}
+                            </td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+        } else if (Tab === 't_dash') {
+            const d = await apiFetch('/api/teacher/dashboard');
+            c.innerHTML = `<div class="bg-white p-5 rounded-2xl border mb-4 flex flex-wrap gap-4 justify-between items-center">
+                <div class="flex items-center gap-4">
+                    ${avatarHtml(d.teacher.photo, d.teacher.first_name, 'w-14 h-14 text-xl')}
+                    <div><h3 class="font-bold text-lg">${d.teacher.first_name} ${d.teacher.last_name}</h3><p class="text-xs text-slate-500">${d.teacher.department} • ${d.teacher.position}</p></div>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    ${!d.today_attendance ? `<button onclick="tCheckIn()" class="px-4 py-2 bg-violet-600 text-white rounded-xl text-xs font-bold">Mark Check-In</button>` :
+                      !d.today_attendance.check_out ? `<button onclick="tCheckOut()" class="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold">Mark Check-Out (In: ${d.today_attendance.check_in})</button>` :
+                      `<span class="text-xs font-bold text-emerald-700">Done: ${d.today_attendance.check_in} - ${d.today_attendance.check_out} (+${d.today_attendance.overtime_hours}h OT)</span>`}
+                </div>
+            </div>
+            <div class="bg-white p-5 rounded-2xl border"><h4 class="font-bold mb-2">My AI-Prioritized Tasks</h4>${d.tasks.map(t=>`<div class="p-2 border-b text-xs flex justify-between gap-2"><span><b>${t.title}</b> (Due ${t.deadline})</span><span class="font-bold text-violet-700">${t.ai_label}</span></div>`).join('')}</div>`;
+        }
+    } catch (err) { c.innerHTML = `<div class="text-rose-600">${err.message}</div>`; }
+}
+
+async function delTeacher(id) { await apiFetch('/api/admin/teachers/'+id, {method:'DELETE'}); toast('Deleted','info'); render(); }
+async function actReg(id, a) { await apiFetch(`/api/admin/registrations/${id}/${a}`, {method:'PUT'}); toast('Updated','success'); render(); }
+async function actLeave(id, a) { await apiFetch(`/api/admin/leaves/${id}/${a}`, {method:'PUT'}); toast('Updated','success'); render(); }
+async function tCheckIn() { const r = await apiFetch('/api/teacher/checkin', {method:'POST', body:JSON.stringify({})}); toast(r.message,'success'); render(); }
+async function tCheckOut() { const r = await apiFetch('/api/teacher/checkout', {method:'POST', body:JSON.stringify({})}); toast(r.message,'success'); render(); }
+
+async function dlExcel() {
+    const res = await fetch('/api/admin/teachers/export-excel', {headers:{'Authorization':'Bearer '+Token}});
+    const blob = await res.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'Teachers.xlsx'; a.click();
+}
+
+function openAddTeacher() {
+    const m = document.getElementById('modal');
+    m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-md w-full"><h3 class="font-bold mb-3">Add Teacher</h3>
+    <form onsubmit="saveTeacher(event)" class="space-y-2 text-sm">
+        <input id="nt-fn" required placeholder="First Name" class="w-full px-3 py-2 border rounded-lg">
+        <input id="nt-ln" required placeholder="Last Name" class="w-full px-3 py-2 border rounded-lg">
+        <input id="nt-em" type="email" required placeholder="Email" class="w-full px-3 py-2 border rounded-lg">
+        <input id="nt-dp" required placeholder="Department" value="Science & Robotics" class="w-full px-3 py-2 border rounded-lg">
+        <input id="nt-ps" required placeholder="Position" value="TGT Science" class="w-full px-3 py-2 border rounded-lg">
+        <input id="nt-bg" placeholder="Blood Group" class="w-full px-3 py-2 border rounded-lg">
+        <input id="nt-sl" type="number" value="55000" class="w-full px-3 py-2 border rounded-lg">
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Save</button></div>
+    </form></div>`;
+}
+
+async function saveTeacher(ev) {
+    ev.preventDefault();
+    await apiFetch('/api/admin/teachers', {method:'POST', body:JSON.stringify({
+        first_name:document.getElementById('nt-fn').value, last_name:document.getElementById('nt-ln').value,
+        email:document.getElementById('nt-em').value, department:document.getElementById('nt-dp').value,
+        position:document.getElementById('nt-ps').value, blood_group:document.getElementById('nt-bg').value,
+        salary:document.getElementById('nt-sl').value
+    })});
+    document.getElementById('modal').classList.add('hidden');
+    toast('Teacher added to MongoDB!','success'); render();
+}
+
+function openAddSlot(tid) {
+    const m = document.getElementById('modal'); m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-md w-full"><h3 class="font-bold mb-3">Schedule Timetable Period</h3>
+    <form onsubmit="saveSlot(event)" class="space-y-2 text-sm">
+        <select id="sl-t" class="w-full px-3 py-2 border rounded-lg">${(Cache.ttTeachers||[]).map(t=>`<option value="${t.teacher_id}" ${t.teacher_id===tid?'selected':''}>${t.name}</option>`).join('')}</select>
+        <div class="grid grid-cols-2 gap-2">
+            <select id="sl-d" class="px-3 py-2 border rounded-lg">${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(d=>`<option>${d}</option>`).join('')}</select>
+            <select id="sl-p" class="px-3 py-2 border rounded-lg">${[1,2,3,4,5,6,7,8].map(p=>`<option value="${p}">Period ${p}</option>`).join('')}</select>
+        </div>
+        <input id="sl-c" required placeholder="Class (e.g., 10-A)" class="w-full px-3 py-2 border rounded-lg">
+        <input id="sl-s" required placeholder="Subject (e.g., Physics)" class="w-full px-3 py-2 border rounded-lg">
+        <input id="sl-r" placeholder="Room (e.g., Room 202)" value="Room 101" class="w-full px-3 py-2 border rounded-lg">
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Save</button></div>
+    </form></div>`;
+}
+async function saveSlot(ev) {
+    ev.preventDefault();
+    await apiFetch('/api/academic/timetable', {method:'POST', body:JSON.stringify({
+        teacher_id:document.getElementById('sl-t').value, day:document.getElementById('sl-d').value,
+        period:document.getElementById('sl-p').value, class_name:document.getElementById('sl-c').value,
+        subject:document.getElementById('sl-s').value, room:document.getElementById('sl-r').value
+    })});
+    document.getElementById('modal').classList.add('hidden'); toast('Period scheduled!','success'); render();
+}
+async function delSlot(id) { await apiFetch('/api/academic/timetable/'+id, {method:'DELETE'}); toast('Slot removed','info'); render(); }
+
+async function assignSuggestedProxy(idx, date, day, period, absId, cls, subj, room) {
+    const subId = document.getElementById('proxy-sel-'+idx)?.value;
+    if (!subId) { toast('No free teacher selected','error'); return; }
+    await apiFetch('/api/academic/substitutions', {method:'POST', body:JSON.stringify({
+        date, day, period, absent_teacher_id:absId, substitute_teacher_id:subId, class_name:cls, subject:subj, room
+    })});
+    toast('Proxy teacher assigned!','success'); render();
+}
+async function delSub(id) { await apiFetch('/api/academic/substitutions/'+id, {method:'DELETE'}); toast('Removed','info'); render(); }
+
+function openAddLessonPlan() {
+    const m = document.getElementById('modal'); m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-md w-full"><h3 class="font-bold mb-3">Submit Lesson Plan</h3>
+    <form onsubmit="saveLP(event)" class="space-y-2 text-sm">
+        ${User.role!=='teacher'?`<input id="lp-tid" placeholder="Teacher ID (e.g., TCH-202401)" value="TCH-202401" class="w-full px-3 py-2 border rounded-lg">`:''}
+        <div class="grid grid-cols-2 gap-2"><input id="lp-c" required placeholder="Class (e.g., 10-A)" class="px-3 py-2 border rounded-lg"><input id="lp-w" value="Week 13" placeholder="Week" class="px-3 py-2 border rounded-lg"></div>
+        <input id="lp-s" required placeholder="Subject" class="w-full px-3 py-2 border rounded-lg">
+        <input id="lp-t" required placeholder="Topic / Chapter" class="w-full px-3 py-2 border rounded-lg">
+        <input id="lp-p" type="number" min="0" max="100" value="40" placeholder="Syllabus Progress (%)" class="w-full px-3 py-2 border rounded-lg">
+        <textarea id="lp-n" rows="2" placeholder="Teaching notes / homework plan" class="w-full px-3 py-2 border rounded-lg"></textarea>
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Submit</button></div>
+    </form></div>`;
+}
+async function saveLP(ev) {
+    ev.preventDefault();
+    await apiFetch('/api/academic/lesson-plans', {method:'POST', body:JSON.stringify({
+        teacher_id: document.getElementById('lp-tid')?.value || User.teacher_id,
+        class_name:document.getElementById('lp-c').value, week:document.getElementById('lp-w').value,
+        subject:document.getElementById('lp-s').value, topic:document.getElementById('lp-t').value,
+        progress:document.getElementById('lp-p').value, notes:document.getElementById('lp-n').value
+    })});
+    document.getElementById('modal').classList.add('hidden'); toast('Lesson plan saved!','success'); render();
+}
+async function bumpProgress(id, p) { await apiFetch('/api/academic/lesson-plans/'+id, {method:'PUT', body:JSON.stringify({progress:p})}); toast('Progress updated to '+p+'%','success'); render(); }
+async function reviewLP(id, st) { await apiFetch('/api/academic/lesson-plans/'+id, {method:'PUT', body:JSON.stringify({status:st})}); toast('Marked '+st,'success'); render(); }
+
+function openAddExamDuty() {
+    const m = document.getElementById('modal'); m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-md w-full"><h3 class="font-bold mb-3">Assign Exam Invigilation Duty</h3>
+    <form onsubmit="saveExamDuty(event)" class="space-y-2 text-sm">
+        <input id="ed-n" required placeholder="Exam Name (e.g., Final Term Exam)" class="w-full px-3 py-2 border rounded-lg">
+        <select id="ed-t" class="w-full px-3 py-2 border rounded-lg">${(Cache.edTeachers||[]).map(t=>`<option value="${t.teacher_id}">${t.name}</option>`).join('')}</select>
+        <div class="grid grid-cols-2 gap-2"><input id="ed-d" type="date" required class="px-3 py-2 border rounded-lg"><input id="ed-r" required placeholder="Room (e.g., Hall C)" class="px-3 py-2 border rounded-lg"></div>
+        <select id="ed-s" class="w-full px-3 py-2 border rounded-lg"><option>Morning (09:00 - 12:00)</option><option>Afternoon (01:30 - 04:30)</option></select>
+        <label class="text-xs text-slate-500 block">Paper Checking Deadline:</label>
+        <input id="ed-dl" type="date" class="w-full px-3 py-2 border rounded-lg">
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Assign</button></div>
+    </form></div>`;
+}
+async function saveExamDuty(ev) {
+    ev.preventDefault();
+    await apiFetch('/api/academic/exam-duties', {method:'POST', body:JSON.stringify({
+        exam_name:document.getElementById('ed-n').value, teacher_id:document.getElementById('ed-t').value,
+        date:document.getElementById('ed-d').value, room:document.getElementById('ed-r').value,
+        shift:document.getElementById('ed-s').value, paper_check_deadline:document.getElementById('ed-dl').value
+    })});
+    document.getElementById('modal').classList.add('hidden'); toast('Exam duty assigned!','success'); render();
+}
+async function markExamDone(id) { await apiFetch('/api/academic/exam-duties/'+id+'/status', {method:'PUT', body:JSON.stringify({status:'completed'})}); toast('Duty marked completed','success'); render(); }
+async function delExamDuty(id) { await apiFetch('/api/academic/exam-duties/'+id, {method:'DELETE'}); toast('Deleted','info'); render(); }
+
+function readFileAsDataURL(file, cb) {
+    const reader = new FileReader();
+    reader.onload = () => cb(reader.result);
+    reader.readAsDataURL(file);
+}
+function uploadMyPhoto(ev) {
+    const file = ev.target.files[0]; if (!file) return;
+    readFileAsDataURL(file, async dataUrl => {
+        await apiFetch('/api/teacher/photo', {method:'PUT', body:JSON.stringify({photo:dataUrl})});
+        toast('Profile photo updated!','success'); render();
+    });
+}
+function uploadAdminTeacherPhoto(tid, ev) {
+    const file = ev.target.files[0]; if (!file) return;
+    readFileAsDataURL(file, async dataUrl => {
+        await apiFetch(`/api/admin/teachers/${tid}/photo`, {method:'PUT', body:JSON.stringify({photo:dataUrl})});
+        toast('Teacher photo saved!','success'); render();
+    });
+}
+async function saveMyProfile(ev) {
+    ev.preventDefault();
+    await apiFetch('/api/teacher/profile', {method:'PUT', body:JSON.stringify({
+        phone:document.getElementById('mp-ph').value, blood_group:document.getElementById('mp-bg').value,
+        emergency_contact:document.getElementById('mp-ec').value, address:document.getElementById('mp-ad').value
+    })});
+    toast('Profile updated!','success'); render();
+}
+
+function openAddNotice() {
+    const m = document.getElementById('modal'); m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-md w-full"><h3 class="font-bold mb-3">Publish School Circular</h3>
+    <form onsubmit="saveNotice(event)" class="space-y-2 text-sm">
+        <input id="ntc-t" required placeholder="Circular Title" class="w-full px-3 py-2 border rounded-lg">
+        <div class="grid grid-cols-2 gap-2">
+            <select id="ntc-c" class="px-3 py-2 border rounded-lg"><option>General</option><option>Urgent</option><option>Academic</option><option>Holiday</option></select>
+            <input id="ntc-d" value="All Staff" placeholder="Target Dept" class="px-3 py-2 border rounded-lg">
+        </div>
+        <textarea id="ntc-b" required rows="3" placeholder="Write circular details..." class="w-full px-3 py-2 border rounded-lg"></textarea>
+        <label class="flex items-center gap-2 text-xs font-semibold"><input type="checkbox" id="ntc-p"> Pin to top of Notice Board</label>
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Publish</button></div>
+    </form></div>`;
+}
+async function saveNotice(ev) {
+    ev.preventDefault();
+    await apiFetch('/api/notices', {method:'POST', body:JSON.stringify({
+        title:document.getElementById('ntc-t').value, category:document.getElementById('ntc-c').value,
+        target_department:document.getElementById('ntc-d').value, content:document.getElementById('ntc-b').value,
+        pinned:document.getElementById('ntc-p').checked
+    })});
+    document.getElementById('modal').classList.add('hidden'); toast('Circular published!','success'); render();
+}
+async function delNotice(id) { await apiFetch('/api/notices/'+id, {method:'DELETE'}); toast('Notice deleted','info'); render(); }
+
+function openAdjustPayroll(tid, name, bonus, ded) {
+    const m = document.getElementById('modal'); m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-sm w-full"><h3 class="font-bold mb-1">Adjust Payroll (${AcadState.payMonth})</h3><p class="text-xs text-slate-500 mb-3">${name}</p>
+    <form onsubmit="savePayrollAdj(event,'${tid}')" class="space-y-2 text-sm">
+        <label class="text-xs font-bold block">Bonus / Extra Allowance</label><input id="py-b" type="number" value="${bonus}" class="w-full px-3 py-2 border rounded-lg">
+        <label class="text-xs font-bold block">Extra Deduction / Advance</label><input id="py-d" type="number" value="${ded}" class="w-full px-3 py-2 border rounded-lg">
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Save</button></div>
+    </form></div>`;
+}
+async function savePayrollAdj(ev, tid) {
+    ev.preventDefault();
+    await apiFetch('/api/payroll/adjust', {method:'POST', body:JSON.stringify({
+        teacher_id:tid, month:AcadState.payMonth,
+        bonus:document.getElementById('py-b').value, extra_deduction:document.getElementById('py-d').value
+    })});
+    document.getElementById('modal').classList.add('hidden'); toast('Payroll updated!','success'); render();
+}
+async function dlPayslipPDF(tid, month) {
+    const res = await fetch(`/api/payroll/payslip/${tid}/pdf?month=${month}`, {headers:{'Authorization':'Bearer '+Token}});
+    if (!res.ok) { toast('Failed to generate PDF','error'); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Payslip_${tid}_${month}.pdf`; a.click();
+    toast('PDF Salary Slip downloaded!','success');
+}
+
+function openUploadVault() {
+    const m = document.getElementById('modal'); m.classList.remove('hidden'); m.classList.add('flex');
+    m.innerHTML = `<div class="bg-white p-6 rounded-2xl max-w-md w-full"><h3 class="font-bold mb-3">Upload to Digital Vault</h3>
+    <form onsubmit="saveVaultDoc(event)" class="space-y-2 text-sm">
+        ${User.role!=='teacher'?`<select id="vl-tid" class="w-full px-3 py-2 border rounded-lg">${(Cache.vaultTeachers||[]).map(t=>`<option value="${t.teacher_id}">${t.name}</option>`).join('')}</select>`:''}
+        <select id="vl-tp" class="w-full px-3 py-2 border rounded-lg"><option>Degree Certificate</option><option>Experience Letter</option><option>Joining Letter</option><option>Award / Training Certificate</option><option>Other</option></select>
+        <input id="vl-t" required placeholder="Document Title (e.g., B.Ed Degree)" class="w-full px-3 py-2 border rounded-lg">
+        <input id="vl-f" type="file" required class="w-full text-xs border p-2 rounded-lg">
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="document.getElementById('modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-lg">Cancel</button><button class="px-4 py-1.5 bg-violet-600 text-white rounded-lg font-bold">Upload</button></div>
+    </form></div>`;
+}
+function saveVaultDoc(ev) {
+    ev.preventDefault();
+    const file = document.getElementById('vl-f').files[0]; if (!file) return;
+    readFileAsDataURL(file, async dataUrl => {
+        await apiFetch('/api/vault', {method:'POST', body:JSON.stringify({
+            teacher_id: document.getElementById('vl-tid')?.value || User.teacher_id,
+            doc_type: document.getElementById('vl-tp').value,
+            title: document.getElementById('vl-t').value,
+            file_name: file.name, mime_type: file.type || 'application/octet-stream', file_data: dataUrl
+        })});
+        document.getElementById('modal').classList.add('hidden'); toast('Document uploaded!','success'); render();
+    });
+}
+async function dlVaultDoc(id, name) {
+    const res = await fetch(`/api/vault/${id}/download`, {headers:{'Authorization':'Bearer '+Token}});
+    if (!res.ok) { toast('Download failed','error'); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+}
+async function verifyVaultDoc(id) { await apiFetch(`/api/vault/${id}/verify`, {method:'PUT'}); toast('Document Verified!','success'); render(); }
+async function delVaultDoc(id) { await apiFetch(`/api/vault/${id}`, {method:'DELETE'}); toast('Document removed','info'); render(); }
+
+render();
+</script>
+</body>
+</html>

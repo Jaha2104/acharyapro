@@ -1,0 +1,23 @@
+# Secrets & environment files
+.env
+*.env
+.env.*
+!.env.example
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Runtime logs & local temp files
+*.log
+server_silent.log
+.DS_Store
+Thumbs.db
