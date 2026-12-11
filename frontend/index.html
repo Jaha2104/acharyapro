@@ -20,6 +20,7 @@
 <script>
 const API = '';
 let Token = localStorage.getItem('edu_token') || '';
+let CsrfToken = localStorage.getItem('edu_csrf') || '';
 let User = JSON.parse(localStorage.getItem('edu_user') || 'null');
 let Tab = User ? (User.role === 'teacher' ? 't_dash' : 'overview') : 'login';
 let MobileNavOpen = false;
@@ -27,7 +28,8 @@ let Cache = {};
 let AcadState = {
     ttTeacher: '',
     subDate: new Date().toISOString().split('T')[0],
-    payMonth: new Date().toISOString().slice(0, 7)
+    payMonth: new Date().toISOString().slice(0, 7),
+    homeSearch: ''
 };
 
 function toggleMobileNav() {
@@ -67,18 +69,39 @@ function toast(msg, type='info') {
 }
 
 async function apiFetch(url, opts={}) {
-    const headers = {'Content-Type':'application/json', ...(Token ? {'Authorization':'Bearer '+Token} : {})};
-    const res = await fetch(API + url, {...opts, headers});
-    if (res.status === 401 && Token) { logout(); throw new Error('Session expired'); }
-    const data = await res.json();
+    const headers = {
+        'Content-Type':'application/json',
+        ...(Token ? {'Authorization':'Bearer '+Token} : {}),
+        ...(CsrfToken ? {'X-CSRF-Token': CsrfToken} : {})
+    };
+    let res = await fetch(API + url, {...opts, headers});
+    if (res.status === 401 && Token) { clearSession(); throw new Error('Session expired'); }
+    let data = await res.json();
+    if (res.status === 409 && data.code === 'CSRF_REFRESHED' && data.csrf) {
+        CsrfToken = data.csrf;
+        localStorage.setItem('edu_csrf', CsrfToken);
+        headers['X-CSRF-Token'] = CsrfToken;
+        res = await fetch(API + url, {...opts, headers});
+        data = await res.json();
+    }
     if (!res.ok) { toast(data.message || 'Error', 'error'); throw new Error(data.message); }
     return data;
 }
 
-function logout() {
-    Token = ''; User = null; MobileNavOpen = false;
-    localStorage.removeItem('edu_token'); localStorage.removeItem('edu_user');
-    Tab = 'login'; render();
+function clearSession() {
+    Token = ''; CsrfToken = ''; User = null; MobileNavOpen = false;
+    localStorage.removeItem('edu_token');
+    localStorage.removeItem('edu_csrf');
+    localStorage.removeItem('edu_user');
+    Tab = 'login';
+    render();
+}
+
+async function logout() {
+    if (Token) {
+        try { await fetch('/api/auth/logout', {method:'POST', headers:{'Authorization':'Bearer '+Token, 'X-CSRF-Token': CsrfToken}}); } catch {}
+    }
+    clearSession();
 }
 
 function renderLogin() {
@@ -89,14 +112,14 @@ function renderLogin() {
                 ${brandLogo(56)}
                 <h1 class="text-2xl font-extrabold text-slate-900 mt-3 tracking-tight">AcharyaPro</h1>
                 <p class="text-xs font-semibold text-red-800 uppercase tracking-wider mt-0.5">Institutional Faculty &amp; Campus Suite</p>
-                <p class="text-[11px] text-slate-400 mt-1">MongoDB &amp; Mobile Ready</p>
+                <p class="text-[11px] text-slate-400 mt-1">Secured with JWT, CSRF &amp; Brute-Force Guard</p>
             </div>
             <form onsubmit="doLogin(event)" class="space-y-4">
                 <div><label class="text-xs font-bold block mb-1">Email / Username</label><input id="l-em" required class="w-full px-3 py-2 border rounded-xl text-sm"></div>
                 <div><label class="text-xs font-bold block mb-1">Password</label><input id="l-pw" type="password" required class="w-full px-3 py-2 border rounded-xl text-sm"></div>
                 <button class="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-900 to-red-700 hover:from-red-800 hover:to-red-600 text-white font-bold text-sm shadow">Sign In to AcharyaPro</button>
             </form>
-            <div class="mt-4 text-center text-xs"><button onclick="Tab='register'; render();" class="text-red-800 font-bold hover:underline">New Teacher? Self-Register Here</button></div>
+            <div class="mt-4 text-center text-xs"><button onclick="Tab='register'; render();" class="text-red-800 font-bold hover:underline">Create Principal / Vice-Principal / Teacher Account</button></div>
             <div class="mt-5 p-3 bg-slate-50 rounded-xl border text-xs space-y-1.5">
                 <div class="font-bold text-slate-500 uppercase">Quick Demo Fill:</div>
                 <button onclick="fill('admin','admin123')" class="w-full text-left px-2 py-1 bg-white border rounded hover:bg-red-50">Principal: <b>admin / admin123</b></button>
@@ -113,8 +136,10 @@ async function doLogin(ev) {
     ev.preventDefault();
     try {
         const res = await apiFetch('/api/auth/login', {method:'POST', body:JSON.stringify({email:document.getElementById('l-em').value, password:document.getElementById('l-pw').value})});
-        Token = res.token; User = res.user;
-        localStorage.setItem('edu_token', Token); localStorage.setItem('edu_user', JSON.stringify(User));
+        Token = res.token; CsrfToken = res.csrf || ''; User = res.user;
+        localStorage.setItem('edu_token', Token);
+        localStorage.setItem('edu_csrf', CsrfToken);
+        localStorage.setItem('edu_user', JSON.stringify(User));
         Tab = User.role === 'teacher' ? 't_dash' : 'overview';
         toast('Welcome ' + User.name, 'success');
         render();
@@ -129,41 +154,70 @@ function renderRegister() {
                 ${brandLogo(40)}
                 <div>
                     <h2 class="text-lg font-extrabold leading-tight">AcharyaPro</h2>
-                    <p class="text-xs text-slate-500">Teacher Self-Registration</p>
+                    <p class="text-xs text-slate-500">Generate Account</p>
                 </div>
             </div>
             <form onsubmit="doReg(event)" class="space-y-3 text-sm">
+                <div>
+                    <label class="text-xs font-bold block mb-1 text-slate-600">Select Account Role</label>
+                    <select id="r-role" onchange="toggleSetupCodeField()" class="w-full px-3 py-2 border rounded-lg font-semibold bg-slate-50">
+                        <option value="teacher">Teacher</option>
+                        <option value="sub_admin">Vice-Principal</option>
+                        <option value="admin">Principal</option>
+                    </select>
+                </div>
+                <div id="r-code-wrap">
+                    <label class="text-xs font-bold block mb-1 text-red-800">Institutional Setup Code <span id="r-code-opt" class="font-normal text-slate-400">Optional</span></label>
+                    <input id="r-code" placeholder="Enter Setup Code" class="w-full px-3 py-2 border border-red-300 rounded-lg bg-red-50/40">
+                    <p class="text-[11px] text-slate-400 mt-0.5">Codes: <b>ACHARYA-ADMIN-2026</b> Principal | <b>ACHARYA-VP-2026</b> VP | <b>ACHARYA-TCH-2026</b> Teacher</p>
+                </div>
                 <div class="grid grid-cols-2 gap-2"><input id="r-fn" required placeholder="First Name" class="px-3 py-2 border rounded-lg"><input id="r-ln" required placeholder="Last Name" class="px-3 py-2 border rounded-lg"></div>
-                <input id="r-em" type="email" required placeholder="Email" class="w-full px-3 py-2 border rounded-lg">
-                <input id="r-dp" required placeholder="Department (e.g., Science & Robotics)" class="w-full px-3 py-2 border rounded-lg">
-                <input id="r-ps" required placeholder="Position (e.g., PGT Physics)" class="w-full px-3 py-2 border rounded-lg">
-                <input id="r-pw" type="password" required minlength="6" placeholder="Password (min 6 chars)" class="w-full px-3 py-2 border rounded-lg">
-                <button class="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-700 text-white font-bold">Submit for Approval</button>
+                <input id="r-em" type="email" required placeholder="Your Custom Email" class="w-full px-3 py-2 border rounded-lg">
+                <input id="r-dp" placeholder="Department" class="w-full px-3 py-2 border rounded-lg">
+                <input id="r-ps" placeholder="Position" class="w-full px-3 py-2 border rounded-lg">
+                <input id="r-pw" type="password" required minlength="8" placeholder="Create Password" class="w-full px-3 py-2 border rounded-lg">
+                <button class="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-700 text-white font-bold">Generate Account</button>
                 <button type="button" onclick="Tab='login'; render();" class="w-full text-xs text-slate-500">Back to Login</button>
             </form>
         </div>
     </div>`;
 }
 
+function toggleSetupCodeField() {
+    const role = document.getElementById('r-role')?.value;
+    const opt = document.getElementById('r-code-opt');
+    if (opt) opt.textContent = role === 'teacher' ? 'Optional' : 'Required';
+}
+
+function toggleSetupCodeField() {
+    const role = document.getElementById('r-role')?.value;
+    const opt = document.getElementById('r-code-opt');
+    if (opt) opt.textContent = role === 'teacher' ? '(Optional — leave blank for Principal approval)' : '(Required)';
+}
+
 async function doReg(ev) {
     ev.preventDefault();
     try {
         const res = await apiFetch('/api/auth/self-register', {method:'POST', body:JSON.stringify({
+            role: document.getElementById('r-role').value,
+            setup_code: document.getElementById('r-code')?.value || '',
             first_name:document.getElementById('r-fn').value, last_name:document.getElementById('r-ln').value,
             email:document.getElementById('r-em').value, department:document.getElementById('r-dp').value,
             position:document.getElementById('r-ps').value, password:document.getElementById('r-pw').value
         })});
-        toast('Submitted! ID: ' + res.request_id, 'success');
+        toast(res.message + ' (' + res.request_id + ')', 'success');
         Tab = 'login'; render();
     } catch {}
 }
 
 async function render() {
     if (!User) return Tab === 'register' ? renderRegister() : renderLogin();
+    if (Tab === 'security') Tab = 'overview';
     const nav = User.role === 'teacher'
         ? [
             {id:'t_dash', l:'My Dashboard', i:'dashboard'},
             {id:'t_profile', l:'My Profile', i:'account_circle'},
+            {id:'my_account', l:'Email & Password', i:'vpn_key'},
             {id:'notices', l:'Notice Board', i:'campaign'},
             {id:'payroll', l:'Salary Slips', i:'receipt_long'},
             {id:'vault', l:'Digital Vault', i:'folder_shared'},
@@ -173,7 +227,7 @@ async function render() {
             {id:'exam_duties', l:'Exam Duties', i:'assignment_ind'}
           ]
         : [
-            {id:'overview', l:'Overview', i:'dashboard'},
+            {id:'overview', l:'Home', i:'home'},
             {id:'teachers', l:'Teachers', i:'groups'},
             {id:'notices', l:'Notice Board', i:'campaign'},
             {id:'payroll', l:'Payroll & PDF', i:'receipt_long'},
@@ -186,8 +240,7 @@ async function render() {
             {id:'departments', l:'Departments', i:'domain'},
             {id:'attendance', l:'Attendance', i:'fact_check'},
             {id:'leaves', l:'Leaves', i:'event_busy'},
-            {id:'tasks', l:'Tasks', i:'assignment'},
-            {id:'ai', l:'AI Analytics', i:'auto_awesome'}
+            {id:'my_account', l:'Email & Password', i:'vpn_key'}
           ];
 
     document.getElementById('app').innerHTML = `
@@ -213,28 +266,56 @@ async function render() {
             <div class="flex flex-wrap justify-between items-center gap-3 mb-6">
                 <div class="flex items-center gap-2.5">
                     <button onclick="toggleMobileNav()" class="md:hidden p-2 rounded-xl bg-white border text-slate-700"><span class="material-icons text-base">menu</span></button>
-                    <h2 class="text-lg sm:text-xl font-extrabold capitalize">${Tab.replace('_',' ')}</h2>
+                    <h2 class="text-lg sm:text-xl font-extrabold capitalize">${Tab==='overview'?'Home':Tab.replace('_',' ')}</h2>
                 </div>
-                <div class="text-xs font-semibold bg-white px-3 py-1.5 rounded-full border">${User.name} (${User.role})</div>
+                <div class="text-xs font-semibold bg-white px-3 py-1.5 rounded-full border">${User.name}</div>
             </div>
-            <div id="content" class="text-sm text-slate-500">Loading from MongoDB...</div>
+            <div id="content" class="text-sm text-slate-500">Loading...</div>
         </main>
     </div>`;
 
     const c = document.getElementById('content');
     try {
         if (Tab === 'overview') {
-            const d = await apiFetch('/api/admin/overview');
+            const [d, teachersList] = await Promise.all([
+                apiFetch('/api/admin/overview'),
+                apiFetch('/api/admin/teachers')
+            ]);
+            const q = (AcadState.homeSearch || '').trim().toLowerCase();
+            const filteredTeachers = teachersList.filter(t => {
+                if (!q) return true;
+                const full = `${t.first_name || ''} ${t.last_name || ''} ${t.teacher_id || ''} ${t.department || ''} ${t.position || ''} ${t.email || ''}`.toLowerCase();
+                return full.includes(q);
+            });
             c.innerHTML = `<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
                 <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold">${d.total_teachers}</div><div class="text-xs">Total Teachers</div></div>
                 <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-emerald-600">${d.today_present}</div><div class="text-xs">Present Today</div></div>
                 <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-amber-600">${d.pending_leaves}</div><div class="text-xs">Pending Leaves</div></div>
-                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-violet-600">${d.completed_tasks}/${d.total_tasks}</div><div class="text-xs">Tasks Done</div></div>
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-violet-600">${d.security_logs}</div><div class="text-xs">Security Events</div></div>
             </div>
-            <div class="bg-white p-5 rounded-2xl border"><h3 class="font-bold mb-3">AI Alerts</h3>${d.alerts.map(a=>`<div class="p-3 mb-2 rounded-xl bg-slate-50 border"><b>${a.title}:</b> ${a.message}</div>`).join('')}</div>`;
+            <div class="bg-white p-4 sm:p-5 rounded-2xl border">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                    <div>
+                        <h3 class="font-bold text-sm text-slate-900">Faculty Directory (${filteredTeachers.length})</h3>
+                        <p class="text-xs text-slate-500">Search teachers by name, ID, department, or subject</p>
+                    </div>
+                    <input id="home-t-search" value="${(AcadState.homeSearch || '').replace(/"/g, '&quot;')}" oninput="filterHomeTeachers(this.value)" placeholder="Search teacher name or dept..." class="w-full sm:w-72 px-3.5 py-2 text-xs border rounded-xl bg-slate-50 focus:bg-white outline-none">
+                </div>
+                <div id="home-teachers-list" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    ${renderHomeTeacherCards(filteredTeachers)}
+                </div>
+            </div>`;
         } else if (Tab === 'teachers') {
             const list = await apiFetch('/api/admin/teachers');
-            c.innerHTML = `<div class="mb-4 flex flex-wrap gap-2"><button onclick="openAddTeacher()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Add Teacher</button><a href="/api/admin/teachers/export-excel" onclick="event.preventDefault(); dlExcel();" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Export Excel (.xlsx)</a></div>
+            c.innerHTML = `<div class="mb-4 flex flex-wrap gap-2 items-center">
+                <button onclick="openAddTeacher()" class="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold">+ Add Teacher</button>
+                <label class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1">
+                    <span class="material-icons text-sm">upload_file</span> Import Excel / CSV
+                    <input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="importTeachersFile(event)">
+                </label>
+                <button onclick="dlImportTemplate()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border text-xs font-bold">Sample Template (.xlsx)</button>
+                <a href="/api/admin/teachers/export-excel" onclick="event.preventDefault(); dlExcel();" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Export Excel (.xlsx)</a>
+            </div>
             <div class="bg-white rounded-2xl border overflow-x-auto"><table class="w-full text-left text-xs"><thead class="bg-slate-50 border-b"><tr><th class="p-3">Teacher</th><th class="p-3">Department</th><th class="p-3">Blood</th><th class="p-3">Salary</th><th class="p-3">Action</th></tr></thead>
             <tbody>${list.map(t=>`<tr class="border-b"><td class="p-3"><div class="flex items-center gap-3">${avatarHtml(t.photo, t.first_name)}<div><div class="font-bold text-slate-900">${t.first_name} ${t.last_name}</div><div class="font-mono text-[11px] text-slate-400">${t.teacher_id} • ${t.email}</div></div></div></td><td class="p-3">${t.department}<div class="text-slate-400">${t.position}</div></td><td class="p-3">${t.blood_group||'-'}</td><td class="p-3">Rs. ${t.salary}</td><td class="p-3 whitespace-nowrap"><label class="text-blue-600 font-bold mr-3 cursor-pointer hover:underline">Photo<input type="file" accept="image/*" class="hidden" onchange="uploadAdminTeacherPhoto('${t.teacher_id}', event)"></label><button onclick="delTeacher('${t.teacher_id}')" class="text-rose-600 font-bold">Delete</button></td></tr>`).join('')}</tbody></table></div>`;
         } else if (Tab === 'notices') {
@@ -316,6 +397,40 @@ async function render() {
                     </div>
                 </div>`).join('') : '<div class="col-span-2 bg-white p-6 rounded-2xl border text-center text-xs text-slate-400">No documents uploaded yet.</div>'}
             </div>`;
+        } else if (Tab === 'my_account') {
+            c.innerHTML = `
+            <div class="bg-white p-6 rounded-2xl border max-w-lg">
+                <h3 class="font-bold text-base text-slate-900 mb-1">Update My Email &amp; Password</h3>
+                <p class="text-xs text-slate-500 mb-4">Logged in as <b>${User.email}</b> (${User.role}). Changing credentials will sign you out so you can log in with your new email/password.</p>
+                <form onsubmit="saveOwnCredentials(event)" class="space-y-3 text-sm">
+                    <div>
+                        <label class="text-xs font-bold block mb-1">New Email Address</label>
+                        <input id="cred-em" type="email" value="${User.email.includes('@') ? User.email : ''}" placeholder="principal@yourschool.edu" class="w-full px-3 py-2 border rounded-xl">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold block mb-1">New Password (8+ chars, Upper, Lower, Number, Symbol)</label>
+                        <input id="cred-pw" type="password" placeholder="Leave blank to keep current password" class="w-full px-3 py-2 border rounded-xl">
+                    </div>
+                    <button class="px-5 py-2.5 rounded-xl bg-red-800 hover:bg-red-700 text-white text-xs font-bold">Save New Email &amp; Password</button>
+                </form>
+            </div>`;
+        } else if (Tab === 'security') {
+            const d = await apiFetch('/api/admin/security-logs');
+            c.innerHTML = `
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-slate-900">${d.logs.length}</div><div class="text-xs">Recent Audit Events</div></div>
+                <div class="bg-white p-4 rounded-2xl border"><div class="text-2xl font-extrabold text-amber-600">${d.locked_count}</div><div class="text-xs">Active Brute-Force Lockouts</div></div>
+                <div class="bg-white p-4 rounded-2xl border flex items-center justify-between">
+                    <div><div class="text-2xl font-extrabold text-violet-700">${d.revoked_count}</div><div class="text-xs">Revoked JWT Sessions</div></div>
+                    <button onclick="unlockAllSecurity()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Clear Lockouts</button>
+                </div>
+            </div>
+            <div class="bg-white rounded-2xl border overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-50 border-b"><tr><th class="p-3">Time</th><th class="p-3">Event</th><th class="p-3">Level</th><th class="p-3">IP &amp; Path</th><th class="p-3">Details</th></tr></thead>
+                    <tbody>${d.logs.map(l=>`<tr class="border-b"><td class="p-3 font-mono">${(l.timestamp||'').replace('T',' ').slice(0,19)}</td><td class="p-3 font-bold">${l.event_type}</td><td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${l.level==='CRITICAL'||l.level==='WARNING'?'bg-rose-100 text-rose-700':'bg-blue-100 text-blue-700'}">${l.level}</span></td><td class="p-3 font-mono">${l.ip} (${l.path})</td><td class="p-3 font-mono text-[11px] text-slate-500">${JSON.stringify(l.details||{})}</td></tr>`).join('')}</tbody>
+                </table>
+            </div>`;
         } else if (Tab === 't_profile') {
             const t = await apiFetch('/api/teacher/profile');
             c.innerHTML = `
@@ -354,13 +469,6 @@ async function render() {
         } else if (Tab === 'leaves') {
             const list = await apiFetch('/api/admin/leaves');
             c.innerHTML = list.map(l=>`<div class="bg-white p-4 rounded-2xl border mb-3 flex flex-wrap gap-2 justify-between items-center"><div><b>${l.teacher_name}</b> — ${l.leave_type} (${l.start_date} to ${l.end_date}) [${l.status}]<div class="text-xs text-slate-500">${l.reason}</div></div>${l.status==='pending'?`<div class="flex gap-2"><button onclick="actLeave('${l._id}','approved')" class="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs">Approve</button><button onclick="actLeave('${l._id}','rejected')" class="px-3 py-1 bg-rose-600 text-white rounded-lg text-xs">Reject</button></div>`:''}</div>`).join('');
-        } else if (Tab === 'tasks') {
-            const list = await apiFetch('/api/admin/tasks');
-            c.innerHTML = list.map(t=>`<div class="bg-white p-4 rounded-2xl border mb-3"><b>${t.title}</b> — ${t.assigned_to_name} (Due: ${t.deadline}) [${t.status}]<div class="text-xs text-slate-500">${t.description}</div></div>`).join('');
-        } else if (Tab === 'ai') {
-            const d = await apiFetch('/api/ai/analytics');
-            c.innerHTML = `<div class="bg-white p-5 rounded-2xl border mb-4"><h3 class="font-bold mb-3">AI Performance &amp; Attendance Predictions</h3>${d.predictions.map(p=>`<div class="p-2 border-b text-xs flex flex-wrap justify-between gap-1"><b>${p.name}</b><span>Trend: ${p.perf.trend} (Next: ${p.perf.predicted}/5) | Att: ${p.att.reliability}</span></div>`).join('')}</div>
-            <div class="bg-white p-5 rounded-2xl border"><h3 class="font-bold mb-3">AI Prioritized Tasks</h3>${d.prioritized_tasks.map(t=>`<div class="p-2 border-b text-xs flex justify-between gap-2"><b>${t.title} (${t.assigned_to_name})</b><span class="font-bold text-violet-700">${t.ai_label} (Score ${t.ai_score})</span></div>`).join('')}</div>`;
         } else if (Tab === 'timetable') {
             const q = AcadState.ttTeacher ? '?teacher_id=' + encodeURIComponent(AcadState.ttTeacher) : '';
             const data = await apiFetch('/api/academic/timetable' + q);
@@ -510,21 +618,91 @@ async function render() {
                       `<span class="text-xs font-bold text-emerald-700">Done: ${d.today_attendance.check_in} - ${d.today_attendance.check_out} (+${d.today_attendance.overtime_hours}h OT)</span>`}
                 </div>
             </div>
-            <div class="bg-white p-5 rounded-2xl border"><h4 class="font-bold mb-2">My AI-Prioritized Tasks</h4>${d.tasks.map(t=>`<div class="p-2 border-b text-xs flex justify-between gap-2"><span><b>${t.title}</b> (Due ${t.deadline})</span><span class="font-bold text-violet-700">${t.ai_label}</span></div>`).join('')}</div>`;
+            <div class="bg-white p-5 rounded-2xl border"><h4 class="font-bold mb-2">My Leave Requests</h4>${d.leaves.length ? d.leaves.map(l=>`<div class="p-2 border-b text-xs flex justify-between gap-2"><span><b>${l.leave_type}</b> (${l.start_date} to ${l.end_date})</span><span class="font-bold uppercase">${l.status}</span></div>`).join('') : '<p class="text-xs text-slate-400">No leave requests submitted yet.</p>'}</div>`;
         }
     } catch (err) { c.innerHTML = `<div class="text-rose-600">${err.message}</div>`; }
 }
 
 async function delTeacher(id) { await apiFetch('/api/admin/teachers/'+id, {method:'DELETE'}); toast('Deleted','info'); render(); }
+function renderHomeTeacherCards(list) {
+    if (!list.length) return '<div class="col-span-full py-6 text-center text-xs text-slate-400">No matching teachers found.</div>';
+    return list.map(t => `<div class="p-3.5 rounded-xl border bg-slate-50/70 flex items-center gap-3">
+        ${avatarHtml(t.photo, t.first_name, 'w-10 h-10 text-sm')}
+        <div class="min-w-0 flex-1">
+            <div class="font-bold text-xs text-slate-900 truncate">${t.first_name} ${t.last_name}</div>
+            <div class="text-[11px] text-slate-500 truncate">${t.department || ''} • ${t.position || ''}</div>
+        </div>
+    </div>`).join('');
+}
+function filterHomeTeachers(val) {
+    AcadState.homeSearch = val;
+    const list = Cache.homeTeachers || [];
+    const q = (val || '').trim().toLowerCase();
+    const filtered = list.filter(t => {
+        if (!q) return true;
+        const full = `${t.first_name || ''} ${t.last_name || ''} ${t.teacher_id || ''} ${t.department || ''} ${t.position || ''} ${t.email || ''}`.toLowerCase();
+        return full.includes(q);
+    });
+    const box = document.getElementById('home-teachers-list');
+    if (box) box.innerHTML = renderHomeTeacherCards(filtered);
+}
 async function actReg(id, a) { await apiFetch(`/api/admin/registrations/${id}/${a}`, {method:'PUT'}); toast('Updated','success'); render(); }
 async function actLeave(id, a) { await apiFetch(`/api/admin/leaves/${id}/${a}`, {method:'PUT'}); toast('Updated','success'); render(); }
 async function tCheckIn() { const r = await apiFetch('/api/teacher/checkin', {method:'POST', body:JSON.stringify({})}); toast(r.message,'success'); render(); }
 async function tCheckOut() { const r = await apiFetch('/api/teacher/checkout', {method:'POST', body:JSON.stringify({})}); toast(r.message,'success'); render(); }
+async function unlockAllSecurity() { const r = await apiFetch('/api/admin/security/unlock-all', {method:'POST'}); toast(r.message,'success'); render(); }
+
+async function saveOwnCredentials(ev) {
+    ev.preventDefault();
+    const res = await apiFetch('/api/auth/credentials', {method:'PUT', body:JSON.stringify({
+        new_email: document.getElementById('cred-em').value,
+        new_password: document.getElementById('cred-pw').value
+    })});
+    toast(res.message, 'success');
+    setTimeout(() => logout(), 1200);
+}
 
 async function dlExcel() {
     const res = await fetch('/api/admin/teachers/export-excel', {headers:{'Authorization':'Bearer '+Token}});
     const blob = await res.blob();
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'Teachers.xlsx'; a.click();
+}
+
+async function dlImportTemplate() {
+    const res = await fetch('/api/admin/teachers/import-template', {headers:{'Authorization':'Bearer '+Token}});
+    if (!res.ok) { toast('Could not download template','error'); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'AcharyaPro_Teachers_Import_Template.xlsx'; a.click();
+    toast('Sample Excel template downloaded!','success');
+}
+
+async function importTeachersFile(ev) {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    let res = await fetch('/api/admin/teachers/import', {
+        method: 'POST',
+        headers: {'Authorization': 'Bearer ' + Token, 'X-CSRF-Token': CsrfToken},
+        body: fd
+    });
+    let data = await res.json();
+    if (res.status === 409 && data.code === 'CSRF_REFRESHED' && data.csrf) {
+        CsrfToken = data.csrf;
+        localStorage.setItem('edu_csrf', CsrfToken);
+        const fdRetry = new FormData();
+        fdRetry.append('file', file);
+        res = await fetch('/api/admin/teachers/import', {
+            method: 'POST',
+            headers: {'Authorization': 'Bearer ' + Token, 'X-CSRF-Token': CsrfToken},
+            body: fdRetry
+        });
+        data = await res.json();
+    }
+    ev.target.value = '';
+    if (!res.ok) { toast(data.message || 'Import failed', 'error'); return; }
+    toast(data.message, 'success');
+    render();
 }
 
 function openAddTeacher() {

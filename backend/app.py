@@ -1,7 +1,7 @@
-# backend/app.py - School Teacher Management System (Flask + MongoDB)
+# backend/app.py - AcharyaPro School Teacher Management System (Flask + MongoDB)
 import os
 import io
-import re
+import uuid
 import base64
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -19,30 +19,35 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
 
-from security import InputSanitizer, SecurityFilter, rate_limit, apply_security_headers, log_security_event, csrf
-from ai_service import AIService
+from security import (
+    InputSanitizer, SecurityFilter, PasswordPolicy, brute_force_guard,
+    rate_limit, apply_security_headers, log_security_event, csrf
+)
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 MONGO_URI = os.getenv('MONGO_URI', 'mongodb://localhost:27017/')
 DB_NAME = os.getenv('DATABASE_NAME', 'school_teacher_management')
 JWT_SECRET = os.getenv('JWT_SECRET', 'acharyapro-super-secret-key-2026')
+ADMIN_SETUP_CODE = os.getenv('ADMIN_SETUP_CODE', 'ACHARYA-ADMIN-2026')
+VP_SETUP_CODE = os.getenv('VP_SETUP_CODE', 'ACHARYA-VP-2026')
+TEACHER_SETUP_CODE = os.getenv('TEACHER_SETUP_CODE', 'ACHARYA-TCH-2026')
 OFFICE_START = os.getenv('OFFICE_START_TIME', '08:00')
 LATE_THRESHOLD = os.getenv('LATE_THRESHOLD', '08:30')
 OFFICE_END = os.getenv('OFFICE_END_TIME', '19:00')
 
-ADMIN_USER = 'admin'
-ADMIN_PASS = 'admin123'
+ADMIN_USER = os.getenv('ADMIN_USER', 'admin')
+ADMIN_PASS = os.getenv('ADMIN_PASSWORD', 'admin123')
 
 DEFAULT_VP_PERMISSIONS = {
     'view_teachers': True, 'edit_teachers': True, 'add_teachers': True, 'delete_teachers': False,
-    'view_tasks': True, 'create_tasks': True, 'edit_tasks': True, 'delete_tasks': False,
     'view_leaves': True, 'approve_leaves': True, 'view_attendance': True,
     'view_performance': True, 'add_performance': True,
     'view_departments': True, 'add_departments': False, 'delete_departments': False,
-    'view_notifications': True, 'view_reports': True, 'export_reports': True, 'manage_registrations': True
+    'view_notifications': True, 'export_reports': True, 'manage_registrations': True
 }
 
+# Connect to MongoDB (supports both mongodb+srv:// Atlas and local mongodb://)
 if MONGO_URI.startswith('mongodb+srv://'):
     client = MongoClient(MONGO_URI, tlsCAFile=certifi.where(), serverSelectionTimeoutMS=8000)
 else:
@@ -54,14 +59,15 @@ print(f"[OK] Connected to MongoDB | DB: {DB_NAME}")
 
 teachers_col = db['teachers']
 users_col = db['users']
+admins_col = db['admins']
 departments_col = db['departments']
 attendance_col = db['attendance']
 leaves_col = db['leaves']
-tasks_col = db['tasks']
 performance_col = db['performance']
 pending_regs_col = db['pending_registrations']
 notifications_col = db['notifications']
 security_logs_col = db['security_logs']
+revoked_tokens_col = db['revoked_tokens']
 timetables_col = db['timetables']
 substitutions_col = db['substitutions']
 lesson_plans_col = db['lesson_plans']
@@ -70,11 +76,20 @@ notices_col = db['notices']
 vault_col = db['documents']
 payrolls_col = db['payrolls']
 
-ai_service = AIService(db)
-
 FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'frontend'))
 app = Flask(__name__, static_folder=FRONTEND_DIR)
+app.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024  # 8 MB payload guard
 CORS(app)
+
+
+@app.before_request
+def global_security_shield():
+    '''Block NoSQL injection operators and XSS scripts across all JSON requests.'''
+    if request.is_json:
+        body = request.get_json(silent=True)
+        if body and SecurityFilter.detect_nosql_injection(body):
+            log_security_event(db, 'blocked_injection_attempt', {'path': request.path}, 'CRITICAL')
+            return jsonify({'message': 'Request blocked by security policy (malicious input detected).'}), 400
 
 
 @app.after_request
@@ -82,6 +97,9 @@ def add_headers(response):
     return apply_security_headers(response)
 
 
+# =============================================================================
+# SEED INITIAL DEMO DATA
+# =============================================================================
 def seed_initial_data():
     if teachers_col.count_documents({}) > 0:
         return
@@ -145,13 +163,6 @@ def seed_initial_data():
          'reason': 'Family function', 'status': 'pending', 'approved_by': '', 'created_at': datetime.now().isoformat()}
     ])
 
-    tasks_col.insert_many([
-        {'title': 'Prepare Term-2 Calculus Exam Paper', 'description': 'Draft Set A & B with answer keys. Urgent.',
-         'assigned_to': 'TCH-202401', 'deadline': d_plus(1), 'priority': 'high', 'status': 'in_progress', 'created_at': datetime.now().isoformat()},
-        {'title': 'Python 3.12 Lab Upgrade', 'description': 'Critical upgrade across 40 lab PCs.',
-         'assigned_to': 'TCH-202404', 'deadline': d_plus(2), 'priority': 'high', 'status': 'pending', 'created_at': datetime.now().isoformat()}
-    ])
-
     performance_col.insert_many([
         {'teacher_id': 'TCH-202401', 'date': d_minus(60), 'rating': 4.1, 'comments': 'Great math clarity.', 'reviewed_by': 'Principal'},
         {'teacher_id': 'TCH-202401', 'date': d_minus(10), 'rating': 4.8, 'comments': 'Outstanding board exam prep!', 'reviewed_by': 'Principal'},
@@ -161,14 +172,14 @@ def seed_initial_data():
 
     pending_regs_col.insert_one({
         'request_id': 'REQ-849201', 'first_name': 'Meera', 'last_name': 'Kulkarni', 'email': 'meera.kulkarni@school.edu',
-        'password': bcrypt.hashpw(b'teacher123', bcrypt.gensalt()), 'phone': '+91 98765 22334',
+        'password': bcrypt.hashpw(b'Teacher@123', bcrypt.gensalt()), 'phone': '+91 98765 22334',
         'emergency_contact': '+91 98765 22300', 'department': 'Languages & Literature',
         'position': 'TGT - Hindi & Sanskrit', 'blood_group': 'B+', 'doj': today, 'address': 'Paldi, Ahmedabad',
         'status': 'pending', 'created_at': datetime.now().isoformat()
     })
 
     notifications_col.insert_one({
-        'title': 'System Initialized', 'message': 'AcharyaPro connected to MongoDB successfully.',
+        'title': 'System Initialized', 'message': 'AcharyaPro connected to MongoDB with Full Security Suite.',
         'type': 'general', 'read': False, 'created_at': datetime.now().isoformat()
     })
 
@@ -249,6 +260,9 @@ seed_academic_data()
 seed_extra_modules_data()
 
 
+# =============================================================================
+# AUTH, CSRF & PERMISSION DECORATORS
+# =============================================================================
 def serialize(doc):
     if not doc:
         return doc
@@ -262,10 +276,26 @@ def token_required(f):
     def decorated(*args, **kwargs):
         token = request.headers.get('Authorization', '').replace('Bearer ', '')
         if not token:
-            return jsonify({'message': 'Token missing'}), 401
+            return jsonify({'message': 'Authentication token missing'}), 401
         try:
             data = jwt.decode(token, JWT_SECRET, algorithms=['HS256'])
-            return f(data['user'], *args, **kwargs)
+            jti = data.get('jti')
+            if jti and revoked_tokens_col.find_one({'jti': jti}):
+                return jsonify({'message': 'Session has been revoked. Please sign in again.'}), 401
+            user = data['user']
+
+            if request.method in ['POST', 'PUT', 'DELETE']:
+                csrf_header = request.headers.get('X-CSRF-Token', '')
+                if not csrf.validate_token(csrf_header, user.get('email')):
+                    fresh_token = csrf.generate_token(user.get('email'))
+                    log_security_event(db, 'csrf_token_reissued', {'user': user.get('email'), 'path': request.path}, 'INFO')
+                    return jsonify({
+                        'message': 'Security token refreshed. Please retry your action.',
+                        'code': 'CSRF_REFRESHED',
+                        'csrf': fresh_token
+                    }), 409
+
+            return f(user, *args, **kwargs)
         except Exception as e:
             return jsonify({'message': f'Invalid or expired token: {str(e)}'}), 401
     return decorated
@@ -284,7 +314,7 @@ def check_perm(perm_key):
                     return f(user, *args, **kwargs)
                 log_security_event(db, 'permission_denied', {'user': user.get('email'), 'permission': perm_key}, 'WARNING')
                 return jsonify({'message': f'Permission denied: {perm_key}'}), 403
-            return jsonify({'message': 'Admin or Vice-Principal access required'}), 403
+            return jsonify({'message': 'Principal or Vice-Principal access required'}), 403
         return decorated
     return decorator
 
@@ -319,55 +349,177 @@ def serve_index():
     return send_from_directory(FRONTEND_DIR, 'index.html')
 
 
+# =============================================================================
+# AUTH ROUTES (LOGIN, LOGOUT, SELF-REGISTER PRINCIPAL/VP/TEACHER, CREDENTIALS)
+# =============================================================================
 @app.route('/api/auth/login', methods=['POST'])
 @rate_limit('login')
 def login():
     data = request.json or {}
     email = data.get('email', '').strip().lower()
     password = data.get('password', '')
+    ip = request.remote_addr or '127.0.0.1'
+
+    locked_acct, rem_acct = brute_force_guard.is_locked(email)
+    locked_ip, rem_ip = brute_force_guard.is_locked(ip)
+    if locked_acct or locked_ip:
+        wait_sec = max(rem_acct, rem_ip)
+        log_security_event(db, 'login_blocked_lockout', {'email': email, 'wait_seconds': wait_sec}, 'WARNING')
+        return jsonify({'message': f'Account temporarily locked due to failed attempts. Try again in {wait_sec}s.'}), 429
 
     if SecurityFilter.detect_suspicious(email) or SecurityFilter.detect_suspicious(password):
         log_security_event(db, 'suspicious_login_input', {'email': email}, 'WARNING')
 
     if email == ADMIN_USER and password == ADMIN_PASS:
+        brute_force_guard.reset(email)
+        brute_force_guard.reset(ip)
         payload = {'email': 'admin', 'role': 'admin', 'name': 'Dr. Arvind Patel (Principal)'}
-        token = jwt.encode({'user': payload, 'exp': datetime.now(timezone.utc) + timedelta(hours=2)}, JWT_SECRET, algorithm='HS256')
+        token = jwt.encode({'user': payload, 'jti': str(uuid.uuid4()), 'exp': datetime.now(timezone.utc) + timedelta(hours=2)}, JWT_SECRET, algorithm='HS256')
         log_security_event(db, 'successful_login', {'email': 'admin', 'role': 'admin'}, 'INFO')
         return jsonify({'token': token, 'csrf': csrf.generate_token('admin'), 'user': payload})
+
+    admin_doc = admins_col.find_one({'email': email})
+    if admin_doc and bcrypt.checkpw(password.encode('utf-8'), admin_doc['password']):
+        brute_force_guard.reset(email)
+        brute_force_guard.reset(ip)
+        payload = {'email': admin_doc['email'], 'role': 'admin', 'name': admin_doc.get('name', 'Principal')}
+        token = jwt.encode({'user': payload, 'jti': str(uuid.uuid4()), 'exp': datetime.now(timezone.utc) + timedelta(hours=2)}, JWT_SECRET, algorithm='HS256')
+        log_security_event(db, 'successful_login', {'email': admin_doc['email'], 'role': 'admin'}, 'INFO')
+        return jsonify({'token': token, 'csrf': csrf.generate_token(admin_doc['email']), 'user': payload})
 
     user = users_col.find_one({'email': email})
     if user and bcrypt.checkpw(password.encode('utf-8'), user['password']):
         t = teachers_col.find_one({'teacher_id': user['teacher_id']})
         if t and t.get('status') == 'inactive':
-            return jsonify({'message': 'Account is inactive'}), 403
+            return jsonify({'message': 'Account is inactive. Contact Principal.'}), 403
+        brute_force_guard.reset(email)
+        brute_force_guard.reset(ip)
         name = f"{t['first_name']} {t['last_name']}" if t else email
         payload = {
             'email': email, 'role': user.get('role', 'teacher'),
             'teacher_id': user['teacher_id'], 'name': name,
             'permissions': user.get('permissions', {})
         }
-        token = jwt.encode({'user': payload, 'exp': datetime.now(timezone.utc) + timedelta(hours=2)}, JWT_SECRET, algorithm='HS256')
+        token = jwt.encode({'user': payload, 'jti': str(uuid.uuid4()), 'exp': datetime.now(timezone.utc) + timedelta(hours=2)}, JWT_SECRET, algorithm='HS256')
         log_security_event(db, 'successful_login', {'email': email, 'role': payload['role']}, 'INFO')
         return jsonify({'token': token, 'csrf': csrf.generate_token(email), 'user': payload})
 
-    log_security_event(db, 'failed_login', {'email': email}, 'WARNING')
-    return jsonify({'message': 'Invalid email or password'}), 401
+    rem_tries = brute_force_guard.record_failure(email)
+    brute_force_guard.record_failure(ip)
+    log_security_event(db, 'failed_login', {'email': email, 'remaining_attempts': rem_tries}, 'WARNING')
+    return jsonify({'message': f'Invalid email or password ({rem_tries} attempts left before lockout)'}), 401
+
+
+@app.route('/api/auth/logout', methods=['POST'])
+@token_required
+def logout_user(user):
+    token = request.headers.get('Authorization', '').replace('Bearer ', '')
+    try:
+        data = jwt.decode(token, JWT_SECRET, algorithms=['HS256'])
+        if data.get('jti'):
+            revoked_tokens_col.insert_one({'jti': data['jti'], 'revoked_at': datetime.now().isoformat()})
+    except Exception:
+        pass
+    log_security_event(db, 'session_revoked', {'email': user.get('email')}, 'INFO')
+    return jsonify({'message': 'Signed out and token revoked'})
 
 
 @app.route('/api/auth/self-register', methods=['POST'])
+@rate_limit('register')
 def self_register():
     data = InputSanitizer.sanitize_object(request.json or {})
-    for f in ['first_name', 'last_name', 'email', 'department', 'position', 'password']:
+    raw_pw = (request.json or {}).get('password', '')
+    role_req = data.get('role', 'teacher')
+    setup_code = (request.json or {}).get('setup_code', '').strip()
+
+    for f in ['first_name', 'last_name', 'email']:
         if not data.get(f):
             return jsonify({'message': f'{f} is required'}), 400
+    ok_pw, pw_msg = PasswordPolicy.validate(raw_pw)
+    if not ok_pw:
+        return jsonify({'message': pw_msg}), 400
+
     email = data['email'].lower()
-    if teachers_col.find_one({'email': email}) or pending_regs_col.find_one({'email': email, 'status': 'pending'}):
+    if (
+        email == ADMIN_USER
+        or admins_col.find_one({'email': email})
+        or teachers_col.find_one({'email': email})
+        or pending_regs_col.find_one({'email': email, 'status': 'pending'})
+    ):
         return jsonify({'message': 'Email already registered or pending'}), 400
+
+    full_name = f"{data['first_name']} {data['last_name']}".strip()
+    hashed_pw = bcrypt.hashpw(raw_pw.encode('utf-8'), bcrypt.gensalt())
+
+    # Principal (Admin) Self-Generation with Institutional Setup Code
+    if role_req == 'admin':
+        if setup_code != ADMIN_SETUP_CODE:
+            log_security_event(db, 'invalid_setup_code', {'email': email, 'role': 'admin'}, 'WARNING')
+            return jsonify({'message': 'Invalid Principal Setup Code'}), 403
+        admins_col.insert_one({
+            'name': full_name,
+            'email': email,
+            'password': hashed_pw,
+            'role': 'admin',
+            'created_at': datetime.now().isoformat()
+        })
+        log_security_event(db, 'principal_self_created', {'email': email}, 'INFO')
+        return jsonify({'message': 'Principal account generated! You can now sign in.', 'request_id': 'PRINCIPAL-ACTIVE'}), 201
+
+    # Vice-Principal (Sub-Admin) Self-Generation with Institutional Setup Code
+    if role_req == 'sub_admin':
+        if setup_code != VP_SETUP_CODE:
+            log_security_event(db, 'invalid_setup_code', {'email': email, 'role': 'sub_admin'}, 'WARNING')
+            return jsonify({'message': 'Invalid Vice-Principal Setup Code'}), 403
+        tid = f"TCH-{datetime.now().strftime('%y%m%d%H%M%S')}"
+        teachers_col.insert_one({
+            'teacher_id': tid, 'first_name': data['first_name'], 'last_name': data['last_name'],
+            'email': email, 'phone': data.get('phone', ''), 'emergency_contact': data.get('emergency_contact', ''),
+            'blood_group': data.get('blood_group', ''), 'department': data.get('department', 'Administration'),
+            'position': data.get('position', 'Vice-Principal'), 'doj': datetime.now().date().isoformat(),
+            'salary': 80000, 'status': 'active', 'address': data.get('address', ''),
+            'role': 'sub_admin', 'created_at': datetime.now().isoformat()
+        })
+        users_col.insert_one({
+            'teacher_id': tid, 'email': email, 'password': hashed_pw,
+            'role': 'sub_admin', 'permissions': DEFAULT_VP_PERMISSIONS.copy(), 'created_at': datetime.now().isoformat()
+        })
+        log_security_event(db, 'vp_self_created', {'email': email, 'teacher_id': tid}, 'INFO')
+        return jsonify({'message': 'Vice-Principal account generated! You can now sign in.', 'request_id': tid}), 201
+
+    # Teacher Self-Registration (Instant Activation with Teacher Code, or Pending Principal Approval)
+    for f in ['department', 'position']:
+        if not data.get(f):
+            return jsonify({'message': f'{f} is required'}), 400
+
+    if setup_code:
+        if setup_code != TEACHER_SETUP_CODE:
+            log_security_event(db, 'invalid_setup_code', {'email': email, 'role': 'teacher'}, 'WARNING')
+            return jsonify({'message': 'Invalid Teacher Setup Code'}), 403
+        tid = f"TCH-{datetime.now().strftime('%y%m%d%H%M%S')}"
+        teachers_col.insert_one({
+            'teacher_id': tid, 'first_name': data['first_name'], 'last_name': data['last_name'],
+            'email': email, 'phone': data.get('phone', ''), 'emergency_contact': data.get('emergency_contact', ''),
+            'blood_group': data.get('blood_group', ''), 'department': data['department'],
+            'position': data['position'], 'doj': datetime.now().date().isoformat(),
+            'salary': 50000, 'status': 'active', 'address': data.get('address', ''),
+            'role': 'teacher', 'created_at': datetime.now().isoformat()
+        })
+        users_col.insert_one({
+            'teacher_id': tid, 'email': email, 'password': hashed_pw,
+            'role': 'teacher', 'permissions': {}, 'created_at': datetime.now().isoformat()
+        })
+        notifications_col.insert_one({
+            'title': 'New Teacher Joined', 'message': f"{full_name} ({email}) created a Teacher account.",
+            'type': 'registration', 'read': False, 'created_at': datetime.now().isoformat()
+        })
+        log_security_event(db, 'teacher_self_created', {'email': email, 'teacher_id': tid}, 'INFO')
+        return jsonify({'message': 'Teacher account generated! You can now sign in.', 'request_id': tid}), 201
 
     req_id = f"REQ-{datetime.now().strftime('%H%M%S')}"
     pending_regs_col.insert_one({
         'request_id': req_id, 'first_name': data['first_name'], 'last_name': data['last_name'],
-        'email': email, 'password': bcrypt.hashpw(data['password'].encode('utf-8'), bcrypt.gensalt()),
+        'email': email, 'password': hashed_pw,
         'phone': data.get('phone', ''), 'emergency_contact': data.get('emergency_contact', ''),
         'blood_group': data.get('blood_group', ''), 'department': data['department'],
         'position': data['position'], 'doj': datetime.now().date().isoformat(),
@@ -377,9 +529,67 @@ def self_register():
         'title': 'New Teacher Registration', 'message': f"{data['first_name']} {data['last_name']} applied ({req_id}).",
         'type': 'registration', 'read': False, 'created_at': datetime.now().isoformat()
     })
-    return jsonify({'message': 'Registration submitted', 'request_id': req_id}), 201
+    return jsonify({'message': 'Registration submitted for approval', 'request_id': req_id}), 201
 
 
+@app.route('/api/auth/credentials', methods=['PUT'])
+@token_required
+def update_own_credentials(user):
+    '''Allow Principal, Vice-Principal, or Teacher to update their own email and/or password.'''
+    raw = request.json or {}
+    new_email = (raw.get('new_email') or '').strip().lower()
+    new_password = raw.get('new_password') or ''
+    current_email = (user.get('email') or '').lower()
+
+    if not new_email and not new_password:
+        return jsonify({'message': 'Enter a new email or a new password'}), 400
+
+    if new_password:
+        ok_pw, pw_msg = PasswordPolicy.validate(new_password)
+        if not ok_pw:
+            return jsonify({'message': pw_msg}), 400
+
+    if new_email and new_email != current_email:
+        if (
+            admins_col.find_one({'email': new_email})
+            or teachers_col.find_one({'email': new_email})
+            or users_col.find_one({'email': new_email})
+        ):
+            return jsonify({'message': 'That email is already in use'}), 400
+
+    if user.get('role') == 'admin':
+        target_email = new_email or current_email
+        existing = admins_col.find_one({'email': current_email})
+        hashed = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt()) if new_password else (
+            existing['password'] if existing else bcrypt.hashpw(ADMIN_PASS.encode('utf-8'), bcrypt.gensalt())
+        )
+        admins_col.update_one(
+            {'email': current_email},
+            {'$set': {'email': target_email, 'name': user.get('name', 'Principal'), 'password': hashed, 'role': 'admin'}},
+            upsert=True
+        )
+        log_security_event(db, 'admin_credentials_updated', {'old_email': current_email, 'new_email': target_email}, 'INFO')
+        return jsonify({'message': 'Principal email/password updated! Please sign in again.'})
+
+    tid = user.get('teacher_id')
+    u_updates = {}
+    t_updates = {}
+    if new_email and new_email != current_email:
+        u_updates['email'] = new_email
+        t_updates['email'] = new_email
+    if new_password:
+        u_updates['password'] = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt())
+    if u_updates:
+        users_col.update_one({'teacher_id': tid}, {'$set': u_updates})
+    if t_updates:
+        teachers_col.update_one({'teacher_id': tid}, {'$set': t_updates})
+    log_security_event(db, 'user_credentials_updated', {'teacher_id': tid, 'new_email': new_email or current_email}, 'INFO')
+    return jsonify({'message': 'Credentials updated! Please sign in again.'})
+
+
+# =============================================================================
+# ADMIN / VICE-PRINCIPAL ROUTES
+# =============================================================================
 @app.route('/api/admin/overview', methods=['GET'])
 @token_required
 def admin_overview(user):
@@ -388,12 +598,9 @@ def admin_overview(user):
         'total_teachers': teachers_col.count_documents({}),
         'active_teachers': teachers_col.count_documents({'status': 'active'}),
         'pending_leaves': leaves_col.count_documents({'status': 'pending'}),
-        'total_tasks': tasks_col.count_documents({}),
-        'completed_tasks': tasks_col.count_documents({'status': 'completed'}),
         'pending_registrations': pending_regs_col.count_documents({'status': 'pending'}),
         'security_logs': security_logs_col.count_documents({}),
-        'today_present': attendance_col.count_documents({'date': today}),
-        'alerts': ai_service.generate_alerts()
+        'today_present': attendance_col.count_documents({'date': today})
     })
 
 
@@ -489,6 +696,93 @@ def export_teachers_excel(user):
                      as_attachment=True, download_name=f"Teachers_{datetime.now().strftime('%Y%m%d')}.xlsx")
 
 
+@app.route('/api/admin/teachers/import-template', methods=['GET'])
+@token_required
+@check_perm('add_teachers')
+def download_import_template(user):
+    sample = [{
+        'First Name': 'Kavita', 'Last Name': 'Joshi', 'Email': 'kavita.joshi@school.edu',
+        'Phone': '+91 98250 66778', 'Department': 'Science & Robotics',
+        'Position': 'PGT - Biology', 'Blood Group': 'O+', 'Salary': 62000, 'Status': 'active'
+    }]
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        pd.DataFrame(sample).to_excel(writer, sheet_name='Teachers_Template', index=False)
+    output.seek(0)
+    return send_file(output, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                     as_attachment=True, download_name='AcharyaPro_Teachers_Import_Template.xlsx')
+
+
+@app.route('/api/admin/teachers/import', methods=['POST'])
+@token_required
+@check_perm('add_teachers')
+def import_teachers_file(user):
+    if 'file' not in request.files:
+        return jsonify({'message': 'Please select an .xlsx or .csv file'}), 400
+    f = request.files['file']
+    fname = (f.filename or '').lower()
+    try:
+        if fname.endswith('.xlsx') or fname.endswith('.xls'):
+            df = pd.read_excel(f)
+        elif fname.endswith('.csv'):
+            df = pd.read_csv(f)
+        else:
+            return jsonify({'message': 'Only .xlsx, .xls, or .csv files are supported'}), 400
+    except Exception as e:
+        return jsonify({'message': f'Could not read file: {str(e)}'}), 400
+
+    df.columns = [str(c).strip().lower().replace(' ', '_') for c in df.columns]
+    added, skipped = 0, []
+    default_pw = bcrypt.hashpw(b'Teacher@123', bcrypt.gensalt())
+
+    for idx, row in df.iterrows():
+        fn = InputSanitizer.sanitize_string(str(row.get('first_name', '') or '').strip())
+        ln = InputSanitizer.sanitize_string(str(row.get('last_name', '') or '').strip())
+        em = str(row.get('email', '') or '').strip().lower()
+        if not fn or fn == 'nan' or not em or '@' not in em or em == 'nan':
+            skipped.append(f"Row {idx + 2}: missing name/email")
+            continue
+        if teachers_col.find_one({'email': em}) or users_col.find_one({'email': em}):
+            skipped.append(f"Row {idx + 2}: {em} already exists")
+            continue
+
+        dept = str(row.get('department', 'Science & Robotics') or 'Science & Robotics').strip()
+        pos = InputSanitizer.sanitize_string(str(row.get('position', 'TGT') or 'TGT').strip())
+        phone = InputSanitizer.sanitize_string(str(row.get('phone', '') or '').strip())
+        bg = InputSanitizer.sanitize_string(str(row.get('blood_group', '') or '').strip())
+        status = str(row.get('status', 'active') or 'active').strip().lower()
+        if status not in ['active', 'inactive']:
+            status = 'active'
+        try:
+            sal = float(row.get('salary', 50000) or 50000)
+        except Exception:
+            sal = 50000.0
+
+        tid = f"TCH-{datetime.now().strftime('%y%m%d%H%M%S')}-{idx}"
+        teachers_col.insert_one({
+            'teacher_id': tid, 'first_name': fn, 'last_name': ln, 'email': em,
+            'phone': '' if phone == 'nan' else phone, 'emergency_contact': '',
+            'department': 'Science & Robotics' if dept == 'nan' else dept,
+            'position': 'TGT' if pos == 'nan' else pos,
+            'dob': '', 'doj': datetime.now().date().isoformat(),
+            'blood_group': '' if bg == 'nan' else bg, 'salary': sal,
+            'status': status, 'address': '', 'photo': '',
+            'role': 'teacher', 'created_at': datetime.now().isoformat()
+        })
+        users_col.insert_one({
+            'teacher_id': tid, 'email': em, 'password': default_pw,
+            'role': 'teacher', 'permissions': {}, 'created_at': datetime.now().isoformat()
+        })
+        added += 1
+
+    log_security_event(db, 'bulk_teachers_imported', {'by': user.get('email'), 'added': added, 'skipped': len(skipped)}, 'INFO')
+    return jsonify({
+        'message': f'Imported {added} teachers! (Default password: Teacher@123)' + (f' | Skipped: {len(skipped)}' if skipped else ''),
+        'added': added,
+        'skipped': skipped[:10]
+    })
+
+
 @app.route('/api/admin/departments', methods=['GET'])
 @token_required
 @check_perm('view_departments')
@@ -561,31 +855,6 @@ def update_leave(user, lid, action):
     return jsonify({'message': f'Leave {action}'})
 
 
-@app.route('/api/admin/tasks', methods=['GET'])
-@token_required
-@check_perm('view_tasks')
-def get_tasks(user):
-    res = []
-    for tk in tasks_col.find().sort('created_at', -1):
-        t = teachers_col.find_one({'teacher_id': tk['assigned_to']})
-        tk['assigned_to_name'] = f"{t['first_name']} {t['last_name']}" if t else tk['assigned_to']
-        res.append(serialize(tk))
-    return jsonify(res)
-
-
-@app.route('/api/admin/tasks', methods=['POST'])
-@token_required
-@check_perm('create_tasks')
-def create_task(user):
-    data = InputSanitizer.sanitize_object(request.json or {})
-    tasks_col.insert_one({
-        'title': data.get('title', ''), 'description': data.get('description', ''),
-        'assigned_to': data.get('assigned_to', ''), 'deadline': data.get('deadline', ''),
-        'priority': data.get('priority', 'medium'), 'status': 'pending', 'created_at': datetime.now().isoformat()
-    })
-    return jsonify({'message': 'Task assigned'}), 201
-
-
 @app.route('/api/admin/performance', methods=['GET'])
 @token_required
 @check_perm('view_performance')
@@ -641,59 +910,32 @@ def handle_registration(user, req_id, action):
     return jsonify({'message': 'Rejected'})
 
 
-@app.route('/api/admin/sub-admins', methods=['GET'])
-@token_required
-def list_sub_admins(user):
-    if user.get('role') != 'admin':
-        return jsonify({'message': 'Principal only'}), 403
-    res = []
-    for u in users_col.find({'role': 'sub_admin'}):
-        t = teachers_col.find_one({'teacher_id': u['teacher_id']})
-        if t:
-            res.append({'teacher_id': u['teacher_id'], 'name': f"{t['first_name']} {t['last_name']}", 'email': u['email'], 'department': t.get('department'), 'permissions': u.get('permissions', {})})
-    return jsonify(res)
-
-
-@app.route('/api/admin/sub-admins/<tid>/permissions', methods=['PUT'])
-@token_required
-def update_sub_admin_perms(user, tid):
-    if user.get('role') != 'admin':
-        return jsonify({'message': 'Principal only'}), 403
-    perms = (request.json or {}).get('permissions', {})
-    users_col.update_one({'teacher_id': tid}, {'$set': {'role': 'sub_admin', 'permissions': perms}})
-    teachers_col.update_one({'teacher_id': tid}, {'$set': {'role': 'sub_admin'}})
-    return jsonify({'message': 'Permissions updated'})
-
-
-@app.route('/api/ai/analytics', methods=['GET'])
-@token_required
-@check_perm('view_reports')
-def ai_analytics(user):
-    dept = request.args.get('dept', '')
-    kw = request.args.get('kw', '')
-    predictions = []
-    for t in teachers_col.find():
-        tid = t['teacher_id']
-        predictions.append({
-            'name': f"{t['first_name']} {t['last_name']}", 'department': t.get('department'),
-            'perf': ai_service.predict_performance(tid), 'att': ai_service.analyze_attendance(tid)
-        })
-    return jsonify({
-        'predictions': predictions,
-        'prioritized_tasks': ai_service.prioritize_tasks(),
-        'matched_teachers': ai_service.match_teachers(dept, kw),
-        'alerts': ai_service.generate_alerts()
-    })
-
-
 @app.route('/api/admin/security-logs', methods=['GET'])
 @token_required
 def get_security_logs(user):
     if user.get('role') != 'admin':
         return jsonify({'message': 'Principal only'}), 403
-    return jsonify([serialize(l) for l in security_logs_col.find().sort('timestamp', -1).limit(100)])
+    logs = [serialize(l) for l in security_logs_col.find().sort('timestamp', -1).limit(100)]
+    return jsonify({
+        'logs': logs,
+        'revoked_count': revoked_tokens_col.count_documents({}),
+        'locked_count': sum(1 for v in brute_force_guard.attempts.values() if v.get('locked_until', 0) > datetime.now().timestamp())
+    })
 
 
+@app.route('/api/admin/security/unlock-all', methods=['POST'])
+@token_required
+def unlock_all_lockouts(user):
+    if user.get('role') != 'admin':
+        return jsonify({'message': 'Principal only'}), 403
+    brute_force_guard.clear_all()
+    log_security_event(db, 'lockouts_cleared_by_admin', {'admin': user.get('email')}, 'INFO')
+    return jsonify({'message': 'All brute-force account/IP lockouts cleared!'})
+
+
+# =============================================================================
+# TEACHER SELF-SERVICE ROUTES
+# =============================================================================
 @app.route('/api/teacher/dashboard', methods=['GET'])
 @token_required
 def teacher_dashboard(user):
@@ -704,10 +946,7 @@ def teacher_dashboard(user):
     return jsonify({
         'teacher': serialize(t),
         'today_attendance': serialize(att) if att else None,
-        'tasks': ai_service.prioritize_tasks(tid),
-        'leaves': [serialize(l) for l in leaves_col.find({'teacher_id': tid}).sort('created_at', -1)],
-        'performance': ai_service.predict_performance(tid),
-        'alerts': ai_service.generate_alerts(tid)
+        'leaves': [serialize(l) for l in leaves_col.find({'teacher_id': tid}).sort('created_at', -1)]
     })
 
 
@@ -750,14 +989,6 @@ def teacher_apply_leave(user):
     return jsonify({'message': 'Leave applied'}), 201
 
 
-@app.route('/api/teacher/tasks/<tk_id>/status', methods=['PUT'])
-@token_required
-def teacher_task_status(user, tk_id):
-    status = (request.json or {}).get('status', 'in_progress')
-    tasks_col.update_one({'_id': ObjectId(tk_id)}, {'$set': {'status': status}})
-    return jsonify({'message': 'Task updated'})
-
-
 @app.route('/api/teacher/profile', methods=['GET', 'PUT'])
 @token_required
 def teacher_profile(user):
@@ -789,6 +1020,9 @@ def teacher_update_photo(user):
     return jsonify({'message': 'Profile photo updated!'})
 
 
+# =============================================================================
+# NOTICE BOARD, DIGITAL VAULT & PAYROLL PDF
+# =============================================================================
 @app.route('/api/notices', methods=['GET'])
 @token_required
 def get_notices(user):
@@ -818,11 +1052,6 @@ def create_notice(user):
         'posted_by': user.get('name', user.get('email', 'Principal')),
         'created_at': datetime.now().isoformat()
     })
-    notifications_col.insert_one({
-        'title': f"Circular: {data['title']}",
-        'message': f"Published for {data.get('target_department', 'All Staff')}.",
-        'type': 'general', 'read': False, 'created_at': datetime.now().isoformat()
-    })
     return jsonify({'message': 'Notice published successfully!'}), 201
 
 
@@ -834,6 +1063,10 @@ def delete_notice(user, nid):
     if InputSanitizer.validate_object_id(nid):
         notices_col.delete_one({'_id': ObjectId(nid)})
     return jsonify({'message': 'Notice deleted'})
+
+
+def get_teacher_name_map():
+    return {t['teacher_id']: f"{t.get('first_name', '')} {t.get('last_name', '')}".strip() for t in teachers_col.find()}
 
 
 @app.route('/api/vault', methods=['GET'])
@@ -1014,16 +1247,8 @@ def download_payslip_pdf(user, tid):
     c.line(45, y - 6, w - 45, y - 6)
 
     c.setFont('Helvetica', 10)
-    info_left = [
-        f"Name: {p['name']}",
-        f"Teacher ID: {p['teacher_id']}",
-        f"Department: {p['department']}"
-    ]
-    info_right = [
-        f"Designation: {p['position']}",
-        f"Attendance Recorded: {p['present_days']} days (Late: {p['late_days']})",
-        f"Overtime Logged: {p['overtime_hours']} hrs"
-    ]
+    info_left = [f"Name: {p['name']}", f"Teacher ID: {p['teacher_id']}", f"Department: {p['department']}"]
+    info_right = [f"Designation: {p['position']}", f"Attendance Recorded: {p['present_days']} days (Late: {p['late_days']})", f"Overtime Logged: {p['overtime_hours']} hrs"]
     for i in range(3):
         c.drawString(45, y - 26 - (i * 18), info_left[i])
         c.drawString(310, y - 26 - (i * 18), info_right[i])
@@ -1038,16 +1263,8 @@ def download_payslip_pdf(user, tid):
     c.drawString(315, y, 'DEDUCTIONS')
     c.drawRightString(w - 55, y, 'AMOUNT (INR)')
 
-    earnings = [
-        ('Basic Salary (80%)', p['basic']),
-        ('House Rent Allowance (20%)', p['hra']),
-        (f"Overtime Pay ({p['overtime_hours']} hrs)", p['overtime_pay']),
-        ('Bonus / Allowance', p['bonus'])
-    ]
-    deductions = [
-        (f"Late Arrival Deduction ({p['late_days']}d)", p['late_deduction']),
-        ('Other Deductions / Advance', p['extra_deduction'])
-    ]
+    earnings = [('Basic Salary (80%)', p['basic']), ('House Rent Allowance (20%)', p['hra']), (f"Overtime Pay ({p['overtime_hours']} hrs)", p['overtime_pay']), ('Bonus / Allowance', p['bonus'])]
+    deductions = [(f"Late Arrival Deduction ({p['late_days']}d)", p['late_deduction']), ('Other Deductions / Advance', p['extra_deduction'])]
 
     c.setFont('Helvetica', 10)
     for idx in range(4):
@@ -1083,14 +1300,12 @@ def download_payslip_pdf(user, tid):
     c.save()
     buf.seek(0)
 
-    return send_file(buf, mimetype='application/pdf', as_attachment=True,
-                     download_name=f"Payslip_{tid}_{month_str}.pdf")
+    return send_file(buf, mimetype='application/pdf', as_attachment=True, download_name=f"Payslip_{tid}_{month_str}.pdf")
 
 
-def get_teacher_name_map():
-    return {t['teacher_id']: f"{t.get('first_name', '')} {t.get('last_name', '')}".strip() for t in teachers_col.find()}
-
-
+# =============================================================================
+# ACADEMIC & CLASSROOM MANAGEMENT ROUTES
+# =============================================================================
 @app.route('/api/academic/timetable', methods=['GET'])
 @token_required
 def get_timetable(user):
@@ -1098,10 +1313,7 @@ def get_timetable(user):
     query = {'teacher_id': user.get('teacher_id')} if user.get('role') == 'teacher' else ({'teacher_id': tid} if tid else {})
     names = get_teacher_name_map()
     slots = [serialize(s) for s in timetables_col.find(query)]
-    teachers_list = [
-        {'teacher_id': t['teacher_id'], 'name': names.get(t['teacher_id']), 'department': t.get('department', '')}
-        for t in teachers_col.find()
-    ]
+    teachers_list = [{'teacher_id': t['teacher_id'], 'name': names.get(t['teacher_id']), 'department': t.get('department', '')} for t in teachers_col.find()]
     return jsonify({'slots': slots, 'teachers': teachers_list})
 
 
@@ -1116,12 +1328,7 @@ def add_timetable_slot(user):
         return jsonify({'message': 'Teacher and day are required'}), 400
     timetables_col.update_one(
         {'teacher_id': tid, 'day': day, 'period': period},
-        {'$set': {
-            'teacher_id': tid, 'day': day, 'period': period,
-            'class_name': data.get('class_name', ''),
-            'subject': data.get('subject', ''),
-            'room': data.get('room', 'Room 101')
-        }},
+        {'$set': {'teacher_id': tid, 'day': day, 'period': period, 'class_name': data.get('class_name', ''), 'subject': data.get('subject', ''), 'room': data.get('room', 'Room 101')}},
         upsert=True
     )
     return jsonify({'message': 'Period scheduled!'}), 201
@@ -1149,11 +1356,7 @@ def get_substitutions(user):
     all_teachers = list(teachers_col.find({'status': 'active'}))
 
     present_ids = {a['teacher_id'] for a in attendance_col.find({'date': date_str})}
-    leave_ids = {
-        l['teacher_id'] for l in leaves_col.find({
-            'status': 'approved', 'start_date': {'$lte': date_str}, 'end_date': {'$gte': date_str}
-        })
-    }
+    leave_ids = {l['teacher_id'] for l in leaves_col.find({'status': 'approved', 'start_date': {'$lte': date_str}, 'end_date': {'$gte': date_str}})}
     unavailable_ids = {t['teacher_id'] for t in all_teachers if t['teacher_id'] in leave_ids or t['teacher_id'] not in present_ids}
 
     day_slots = list(timetables_col.find({'day': day_name}))
@@ -1166,18 +1369,10 @@ def get_substitutions(user):
         p = int(slot['period'])
         if tid in unavailable_ids and (tid, p) not in assigned_keys:
             busy_in_period = {s['teacher_id'] for s in day_slots if int(s['period']) == p}
-            free_teachers = [
-                {'teacher_id': t['teacher_id'], 'name': names.get(t['teacher_id'])}
-                for t in all_teachers
-                if t['teacher_id'] not in unavailable_ids and t['teacher_id'] not in busy_in_period
-            ]
+            free_teachers = [{'teacher_id': t['teacher_id'], 'name': names.get(t['teacher_id'])} for t in all_teachers if t['teacher_id'] not in unavailable_ids and t['teacher_id'] not in busy_in_period]
             suggestions.append({
-                'absent_teacher_id': tid,
-                'absent_teacher_name': names.get(tid, tid),
-                'period': p,
-                'class_name': slot.get('class_name', ''),
-                'subject': slot.get('subject', ''),
-                'room': slot.get('room', ''),
+                'absent_teacher_id': tid, 'absent_teacher_name': names.get(tid, tid),
+                'period': p, 'class_name': slot.get('class_name', ''), 'subject': slot.get('subject', ''), 'room': slot.get('room', ''),
                 'free_teachers': free_teachers
             })
 
@@ -1198,15 +1393,10 @@ def create_substitution(user):
         return jsonify({'message': 'Admin/VP access required'}), 403
     data = InputSanitizer.sanitize_object(request.json or {})
     substitutions_col.insert_one({
-        'date': data.get('date', datetime.now().date().isoformat()),
-        'day': data.get('day', 'Monday'),
-        'period': int(data.get('period', 1)),
-        'absent_teacher_id': data.get('absent_teacher_id', ''),
-        'substitute_teacher_id': data.get('substitute_teacher_id', ''),
-        'class_name': data.get('class_name', ''),
-        'subject': data.get('subject', ''),
-        'room': data.get('room', ''),
-        'created_at': datetime.now().isoformat()
+        'date': data.get('date', datetime.now().date().isoformat()), 'day': data.get('day', 'Monday'),
+        'period': int(data.get('period', 1)), 'absent_teacher_id': data.get('absent_teacher_id', ''),
+        'substitute_teacher_id': data.get('substitute_teacher_id', ''), 'class_name': data.get('class_name', ''),
+        'subject': data.get('subject', ''), 'room': data.get('room', ''), 'created_at': datetime.now().isoformat()
     })
     return jsonify({'message': 'Proxy assigned!'}), 201
 
@@ -1239,16 +1429,10 @@ def add_lesson_plan(user):
     data = InputSanitizer.sanitize_object(request.json or {})
     tid = user.get('teacher_id') if user.get('role') == 'teacher' else data.get('teacher_id', '')
     lesson_plans_col.insert_one({
-        'teacher_id': tid,
-        'class_name': data.get('class_name', ''),
-        'subject': data.get('subject', ''),
-        'topic': data.get('topic', ''),
-        'week': data.get('week', 'Week 1'),
-        'progress': int(data.get('progress', 0)),
-        'notes': data.get('notes', ''),
-        'status': 'pending',
-        'reviewed_by': '',
-        'created_at': datetime.now().isoformat()
+        'teacher_id': tid, 'class_name': data.get('class_name', ''), 'subject': data.get('subject', ''),
+        'topic': data.get('topic', ''), 'week': data.get('week', 'Week 1'),
+        'progress': int(data.get('progress', 0)), 'notes': data.get('notes', ''),
+        'status': 'pending', 'reviewed_by': '', 'created_at': datetime.now().isoformat()
     })
     return jsonify({'message': 'Lesson plan submitted!'}), 201
 
@@ -1290,14 +1474,10 @@ def add_exam_duty(user):
         return jsonify({'message': 'Admin/VP access required'}), 403
     data = InputSanitizer.sanitize_object(request.json or {})
     exam_duties_col.insert_one({
-        'exam_name': data.get('exam_name', ''),
-        'date': data.get('date', ''),
-        'shift': data.get('shift', 'Morning (09:00 - 12:00)'),
-        'room': data.get('room', ''),
-        'teacher_id': data.get('teacher_id', ''),
-        'paper_check_deadline': data.get('paper_check_deadline', ''),
-        'status': 'assigned',
-        'created_at': datetime.now().isoformat()
+        'exam_name': data.get('exam_name', ''), 'date': data.get('date', ''),
+        'shift': data.get('shift', 'Morning (09:00 - 12:00)'), 'room': data.get('room', ''),
+        'teacher_id': data.get('teacher_id', ''), 'paper_check_deadline': data.get('paper_check_deadline', ''),
+        'status': 'assigned', 'created_at': datetime.now().isoformat()
     })
     return jsonify({'message': 'Exam duty assigned!'}), 201
 
